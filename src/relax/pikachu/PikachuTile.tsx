@@ -57,7 +57,6 @@ export const PikachuTile: React.FC<PikachuTileProps> = React.memo(
           src={sprite.dataUrl}
           alt={sprite.name}
           draggable={false}
-          referrerPolicy="no-referrer"
           className="w-full h-full object-contain pointer-events-none select-none"
         />
       </button>
