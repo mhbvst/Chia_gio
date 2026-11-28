@@ -521,3 +521,486 @@ export function formatDurationMMSS(totalSec: number): string {
   const secs = clamped % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
+
+export type BoardShape =
+  | 'rectangle'
+  | 'square'
+  | 'cross'
+  | 'diamond'
+  | 'ring'
+  | 'hourglass'
+  | 'spiral'
+  | 'centerHole'
+  | 'wave'
+  | 'custom';
+
+export type MovementMechanic =
+  | 'static'
+  | 'fall'
+  | 'rise'
+  | 'shiftLeft'
+  | 'shiftRight'
+  | 'centerCollapseH'
+  | 'centerCollapseV'
+  | 'centerCollapse4'
+  | 'outward'
+  | 'rotate90'
+  | 'multi';
+
+export function countMaskCells(mask: boolean[][]): number {
+  let count = 0;
+  for (const row of mask) {
+    for (const active of row) {
+      if (active) count++;
+    }
+  }
+  return count;
+}
+
+export function buildBoardMask(
+  shape: BoardShape,
+  rows: number,
+  cols: number,
+  customPattern?: string[]
+): boolean[][] {
+  const mask: boolean[][] = Array.from({ length: rows }, () =>
+    Array.from({ length: cols }, () => false)
+  );
+
+  if (shape === 'custom' && customPattern && customPattern.length > 0) {
+    for (let r = 0; r < rows; r++) {
+      const line = customPattern[r] ?? '';
+      for (let c = 0; c < cols; c++) {
+        mask[r][c] = line[c] === '#';
+      }
+    }
+  } else if (shape === 'rectangle' || shape === 'square') {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        mask[r][c] = true;
+      }
+    }
+  } else if (shape === 'cross') {
+    const cy = (rows - 1) / 2;
+    const cx = (cols - 1) / 2;
+    const armHalfR = Math.max(1.2, rows * 0.24);
+    const armHalfC = Math.max(1.2, cols * 0.24);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        mask[r][c] = Math.abs(r - cy) <= armHalfR || Math.abs(c - cx) <= armHalfC;
+      }
+    }
+  } else if (shape === 'diamond') {
+    const cy = (rows - 1) / 2;
+    const cx = (cols - 1) / 2;
+    const ry = Math.max(1, rows / 2);
+    const rx = Math.max(1, cols / 2);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const dist = Math.abs(r - cy) / ry + Math.abs(c - cx) / rx;
+        mask[r][c] = dist <= 1.12;
+      }
+    }
+  } else if (shape === 'ring') {
+    const borderR = rows >= 8 ? 2 : 1;
+    const borderC = cols >= 10 ? 2 : 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const onOuter =
+          r < borderR || r >= rows - borderR || c < borderC || c >= cols - borderC;
+        mask[r][c] = onOuter;
+      }
+    }
+  } else if (shape === 'centerHole') {
+    const cy = (rows - 1) / 2;
+    const cx = (cols - 1) / 2;
+    const holeR = rows >= 8 ? 1.6 : 0.8;
+    const holeC = cols >= 12 ? 2.6 : 1.6;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const inHole = Math.abs(r - cy) <= holeR && Math.abs(c - cx) <= holeC;
+        mask[r][c] = !inHole;
+      }
+    }
+  } else if (shape === 'hourglass') {
+    const cy = (rows - 1) / 2;
+    const cx = (cols - 1) / 2;
+    const maxSpan = cols / 2;
+    const minSpan = Math.max(1.5, cols * 0.22);
+    for (let r = 0; r < rows; r++) {
+      const t = cy > 0 ? Math.abs(r - cy) / cy : 1;
+      const allowedHalf = minSpan + (maxSpan - minSpan) * t;
+      for (let c = 0; c < cols; c++) {
+        mask[r][c] = Math.abs(c - cx) <= allowedHalf;
+      }
+    }
+  } else if (shape === 'wave') {
+    for (let c = 0; c < cols; c++) {
+      const shift = Math.round(Math.sin((c / Math.max(1, cols - 1)) * Math.PI * 2) * 1.1);
+      for (let r = 0; r < rows; r++) {
+        const rStart = Math.max(0, 1 + shift);
+        const rEnd = Math.min(rows - 1, rows - 2 + shift);
+        mask[r][c] = r >= rStart && r <= rEnd;
+      }
+    }
+  } else if (shape === 'spiral') {
+    // Symmetric double-frame spiral look carved cleanly across active layers
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        mask[r][c] = true;
+      }
+    }
+    const maxRing = Math.floor(Math.min(rows, cols) / 2) - 1;
+    for (let ring = 1; ring <= maxRing; ring += 2) {
+      for (let r = ring; r < rows - ring; r++) {
+        for (let c = ring; c < cols - ring; c++) {
+          const onRingEdge =
+            r === ring || r === rows - 1 - ring || c === ring || c === cols - 1 - ring;
+          if (onRingEdge) {
+            mask[r][c] = false;
+          }
+        }
+      }
+      // Re-open staggered spiral bridges so tiles connect through layers
+      if (ring < rows - 1 - ring && ring + 1 < cols - 1 - ring) {
+        mask[ring][ring + 1] = true;
+        mask[rows - 1 - ring][cols - 2 - ring] = true;
+      }
+    }
+  }
+
+  // Guarantee strictly even active cell count
+  const activeCount = countMaskCells(mask);
+  if (activeCount % 2 !== 0) {
+    outer: for (let r = rows - 1; r >= 0; r--) {
+      for (let c = cols - 1; c >= 0; c--) {
+        if (mask[r][c]) {
+          mask[r][c] = false;
+          break outer;
+        }
+      }
+    }
+  }
+  return mask;
+}
+
+export function rotateBoardAndMask90(
+  board: BoardMatrix,
+  mask?: boolean[][]
+): { board: BoardMatrix; mask: boolean[][] | undefined } {
+  const rows = board.length;
+  const cols = board[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) return { board, mask };
+
+  const nextBoard: BoardMatrix = Array.from({ length: cols }, () =>
+    Array.from({ length: rows }, () => null)
+  );
+  const nextMask: boolean[][] | undefined = mask
+    ? Array.from({ length: cols }, () => Array.from({ length: rows }, () => false))
+    : undefined;
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const nr = c;
+      const nc = rows - 1 - r;
+      nextBoard[nr][nc] = board[r][c];
+      if (nextMask && mask) {
+        nextMask[nr][nc] = mask[r][c];
+      }
+    }
+  }
+  return { board: nextBoard, mask: nextMask };
+}
+
+function compactSegment(
+  items: (string | null)[],
+  towardEnd: boolean
+): (string | null)[] {
+  const nonNull = items.filter((v): v is string => v !== null);
+  const padCount = items.length - nonNull.length;
+  const nulls: (string | null)[] = Array.from({ length: padCount }, () => null);
+  return towardEnd ? [...nulls, ...nonNull] : [...nonNull, ...nulls];
+}
+
+function applyMaskedHorizontal(
+  board: BoardMatrix,
+  mask: boolean[][] | undefined,
+  mode: 'left' | 'right' | 'centerIn' | 'outward'
+): BoardMatrix {
+  const rows = board.length;
+  const cols = board[0]?.length ?? 0;
+  const next: BoardMatrix = Array.from({ length: rows }, () =>
+    Array.from({ length: cols }, () => null)
+  );
+
+  const mid = Math.floor(cols / 2);
+
+  for (let r = 0; r < rows; r++) {
+    const processRange = (startC: number, endC: number, towardRight: boolean) => {
+      let c = startC;
+      while (c < endC) {
+        if (mask && !mask[r][c]) {
+          c++;
+          continue;
+        }
+        const runStart = c;
+        const segment: (string | null)[] = [];
+        while (c < endC && (!mask || mask[r][c])) {
+          segment.push(board[r][c]);
+          c++;
+        }
+        const compacted = compactSegment(segment, towardRight);
+        for (let i = 0; i < compacted.length; i++) {
+          next[r][runStart + i] = compacted[i];
+        }
+      }
+    };
+
+    if (mode === 'left') {
+      processRange(0, cols, false);
+    } else if (mode === 'right') {
+      processRange(0, cols, true);
+    } else if (mode === 'centerIn') {
+      processRange(0, mid, true);
+      processRange(mid, cols, false);
+    } else {
+      // outward
+      processRange(0, mid, false);
+      processRange(mid, cols, true);
+    }
+  }
+
+  return next;
+}
+
+function applyMaskedVertical(
+  board: BoardMatrix,
+  mask: boolean[][] | undefined,
+  mode: 'up' | 'down' | 'centerIn' | 'outward'
+): BoardMatrix {
+  const rows = board.length;
+  const cols = board[0]?.length ?? 0;
+  const next: BoardMatrix = Array.from({ length: rows }, () =>
+    Array.from({ length: cols }, () => null)
+  );
+
+  const mid = Math.floor(rows / 2);
+
+  for (let c = 0; c < cols; c++) {
+    const processRange = (startR: number, endR: number, towardBottom: boolean) => {
+      let r = startR;
+      while (r < endR) {
+        if (mask && !mask[r][c]) {
+          r++;
+          continue;
+        }
+        const runStart = r;
+        const segment: (string | null)[] = [];
+        while (r < endR && (!mask || mask[r][c])) {
+          segment.push(board[r][c]);
+          r++;
+        }
+        const compacted = compactSegment(segment, towardBottom);
+        for (let i = 0; i < compacted.length; i++) {
+          next[runStart + i][c] = compacted[i];
+        }
+      }
+    };
+
+    if (mode === 'up') {
+      processRange(0, rows, false);
+    } else if (mode === 'down') {
+      processRange(0, rows, true);
+    } else if (mode === 'centerIn') {
+      processRange(0, mid, true);
+      processRange(mid, rows, false);
+    } else {
+      // outward
+      processRange(0, mid, false);
+      processRange(mid, rows, true);
+    }
+  }
+
+  return next;
+}
+
+export function applyLevelMovement(params: {
+  board: BoardMatrix;
+  mask?: boolean[][];
+  movement: MovementMechanic;
+  movementSequence?: MovementMechanic[];
+  matchedPairsTotal?: number;
+  rotateEveryPairs?: number;
+}): {
+  board: BoardMatrix;
+  mask?: boolean[][];
+  appliedMovement: MovementMechanic;
+  rotated: boolean;
+} {
+  const { board, mask, movement, movementSequence, matchedPairsTotal = 0, rotateEveryPairs = 5 } =
+    params;
+
+  if (movement === 'static') {
+    return { board: board.map((r) => [...r]), mask, appliedMovement: 'static', rotated: false };
+  }
+
+  if (movement === 'fall') {
+    return {
+      board: applyMaskedVertical(board, mask, 'down'),
+      mask,
+      appliedMovement: 'fall',
+      rotated: false,
+    };
+  }
+  if (movement === 'rise') {
+    return {
+      board: applyMaskedVertical(board, mask, 'up'),
+      mask,
+      appliedMovement: 'rise',
+      rotated: false,
+    };
+  }
+  if (movement === 'shiftLeft') {
+    return {
+      board: applyMaskedHorizontal(board, mask, 'left'),
+      mask,
+      appliedMovement: 'shiftLeft',
+      rotated: false,
+    };
+  }
+  if (movement === 'shiftRight') {
+    return {
+      board: applyMaskedHorizontal(board, mask, 'right'),
+      mask,
+      appliedMovement: 'shiftRight',
+      rotated: false,
+    };
+  }
+  if (movement === 'centerCollapseH') {
+    return {
+      board: applyMaskedHorizontal(board, mask, 'centerIn'),
+      mask,
+      appliedMovement: 'centerCollapseH',
+      rotated: false,
+    };
+  }
+  if (movement === 'centerCollapseV') {
+    return {
+      board: applyMaskedVertical(board, mask, 'centerIn'),
+      mask,
+      appliedMovement: 'centerCollapseV',
+      rotated: false,
+    };
+  }
+  if (movement === 'centerCollapse4') {
+    const step1 = applyMaskedHorizontal(board, mask, 'centerIn');
+    const step2 = applyMaskedVertical(step1, mask, 'centerIn');
+    return {
+      board: step2,
+      mask,
+      appliedMovement: 'centerCollapse4',
+      rotated: false,
+    };
+  }
+  if (movement === 'outward') {
+    const step1 = applyMaskedHorizontal(board, mask, 'outward');
+    const step2 = applyMaskedVertical(step1, mask, 'outward');
+    return {
+      board: step2,
+      mask,
+      appliedMovement: 'outward',
+      rotated: false,
+    };
+  }
+  if (movement === 'rotate90') {
+    if (matchedPairsTotal > 0 && matchedPairsTotal % Math.max(2, rotateEveryPairs) === 0) {
+      const rot = rotateBoardAndMask90(board, mask);
+      return {
+        board: rot.board,
+        mask: rot.mask,
+        appliedMovement: 'rotate90',
+        rotated: true,
+      };
+    }
+    return { board: board.map((r) => [...r]), mask, appliedMovement: 'static', rotated: false };
+  }
+
+  // multi: execute sequential priority list without conflicts
+  const seq: MovementMechanic[] =
+    movementSequence && movementSequence.length > 0 ? movementSequence : ['fall', 'shiftLeft'];
+  let curBoard = board.map((r) => [...r]);
+  let curMask = mask;
+  let lastApplied: MovementMechanic = 'fall';
+  let rotated = false;
+
+  for (const step of seq) {
+    if (step === 'multi') continue;
+    const res = applyLevelMovement({
+      board: curBoard,
+      mask: curMask,
+      movement: step,
+      matchedPairsTotal,
+      rotateEveryPairs,
+    });
+    curBoard = res.board;
+    curMask = res.mask;
+    if (res.appliedMovement !== 'static') {
+      lastApplied = res.appliedMovement;
+    }
+    if (res.rotated) rotated = true;
+  }
+
+  return { board: curBoard, mask: curMask, appliedMovement: lastApplied, rotated };
+}
+
+export function generateMaskedPikachuBoard(params: {
+  mask: boolean[][];
+  distinctSprites: number;
+  spritePackId?: string;
+}): BoardMatrix {
+  const rows = params.mask.length;
+  const cols = params.mask[0]?.length ?? 0;
+  const activePositions: GridPoint[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (params.mask[r][c]) {
+        activePositions.push({ r, c });
+      }
+    }
+  }
+
+  if (activePositions.length < 2 || activePositions.length % 2 !== 0) {
+    throw new Error('Số ô hoạt động của bàn chơi phải là số chẵn (>= 2).');
+  }
+
+  const totalPairs = activePositions.length / 2;
+  const pack = getSpritePack(params.spritePackId);
+  const availableSprites = shuffleArray(pack.sprites).slice(
+    0,
+    Math.min(Math.max(4, params.distinctSprites), pack.sprites.length)
+  );
+
+  const deck: string[] = [];
+  for (let i = 0; i < totalPairs; i++) {
+    const sprite = availableSprites[i % availableSprites.length];
+    deck.push(sprite.id, sprite.id);
+  }
+
+  const board: BoardMatrix = Array.from({ length: rows }, () =>
+    Array.from({ length: cols }, () => null)
+  );
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const shuffled = shuffleArray(deck);
+    for (let i = 0; i < activePositions.length; i++) {
+      const { r, c } = activePositions[i];
+      board[r][c] = shuffled[i];
+    }
+    if (findValidHintPair(board)) {
+      return board.map((r) => [...r]);
+    }
+  }
+
+  return shuffleRemainingTiles(board);
+}

@@ -121,15 +121,100 @@ export const SPRITE_PACKS: Record<string, PikachuSpritePack> = {
   classic: CLASSIC_PACK,
 };
 
+const SPRITE_MAP_CACHE: Record<string, Record<string, PikachuSpriteDef>> = {};
+const HD_WEBP_CACHE = new Map<string, string>();
+const HD_WEBP_FAILED = new Set<string>();
+const HD_WEBP_IN_FLIGHT = new Set<string>();
+let cachedWebpSupport: boolean | null = null;
+
+function supportsLosslessWebp(): boolean {
+  if (cachedWebpSupport !== null) return cachedWebpSupport;
+  if (typeof document === 'undefined') {
+    cachedWebpSupport = false;
+    return false;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2;
+    canvas.height = 2;
+    cachedWebpSupport = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+  } catch {
+    cachedWebpSupport = false;
+  }
+  return cachedWebpSupport;
+}
+
+export function shouldUseHiDpiSprites(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (window.devicePixelRatio || 1) > 2 && supportsLosslessWebp();
+}
+
+/**
+ * Lazily preloads 288x288 WebP variants ONLY for sprite IDs needed on the
+ * active board and ONLY on ultra-high-DPR (>2x) displays. Standard displays keep the
+ * inline 192x192 PNG assets with zero extra network requests.
+ */
+export function preloadHiDpiSpritesForIds(
+  spriteIds: readonly string[],
+  onLoaded?: () => void
+): void {
+  if (!shouldUseHiDpiSprites() || typeof Image === 'undefined') return;
+  for (const id of spriteIds) {
+    if (
+      !id ||
+      HD_WEBP_CACHE.has(id) ||
+      HD_WEBP_FAILED.has(id) ||
+      HD_WEBP_IN_FLIGHT.has(id)
+    ) {
+      continue;
+    }
+    if (!/^pokemon_\d{3}$/.test(id)) continue;
+    HD_WEBP_IN_FLIGHT.add(id);
+    const hdUrl = `./assets/pikachu/hd/${id}.webp`;
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      HD_WEBP_IN_FLIGHT.delete(id);
+      if (img.naturalWidth > 0) {
+        HD_WEBP_CACHE.set(id, hdUrl);
+        onLoaded?.();
+      } else {
+        HD_WEBP_FAILED.add(id);
+      }
+    };
+    img.onerror = () => {
+      HD_WEBP_IN_FLIGHT.delete(id);
+      HD_WEBP_FAILED.add(id);
+    };
+    img.src = hdUrl;
+  }
+}
+
 export function getSpritePack(packId = 'kanto-retro'): PikachuSpritePack {
   return SPRITE_PACKS[packId] ?? CLASSIC_PACK;
 }
 
-export function getSpriteMap(packId = 'kanto-retro'): Record<string, PikachuSpriteDef> {
+export function getSpriteMap(
+  packId = 'kanto-retro',
+  preferHiDpi = false
+): Record<string, PikachuSpriteDef> {
+  if (!preferHiDpi || HD_WEBP_CACHE.size === 0) {
+    if (!SPRITE_MAP_CACHE[packId]) {
+      const pack = getSpritePack(packId);
+      const map: Record<string, PikachuSpriteDef> = {};
+      for (const s of pack.sprites) {
+        map[s.id] = s;
+      }
+      SPRITE_MAP_CACHE[packId] = map;
+    }
+    return SPRITE_MAP_CACHE[packId];
+  }
+
   const pack = getSpritePack(packId);
   const map: Record<string, PikachuSpriteDef> = {};
   for (const s of pack.sprites) {
-    map[s.id] = s;
+    const hdUrl = HD_WEBP_CACHE.get(s.id);
+    map[s.id] = hdUrl ? { ...s, dataUrl: hdUrl } : s;
   }
   return map;
 }

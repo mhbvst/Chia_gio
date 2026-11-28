@@ -361,11 +361,228 @@ table.xq-print-table tbody tr:has(td.xq-a-cell:hover) td.xq-a-cell[data-now="tru
   }
 }
 
-/* Crisp pixel-art rendering for Pikachu game sprites without anti-aliasing blur */
+/* Crisp pixel-art rendering for integer-grid sprites */
 .pikachu-sprite-pixelated {
   image-rendering: -moz-crisp-edges;
   image-rendering: -webkit-crisp-edges;
   image-rendering: crisp-edges;
   image-rendering: pixelated;
+}
+
+/* Smooth high-quality downscaling for 4x xBR pixel-art sprites across non-integer tile sizes */
+.pikachu-sprite-crisp {
+  image-rendering: auto;
+  display: block;
+  max-width: 100%;
+  backface-visibility: hidden;
+  transform: translateZ(0);
+}
+
+@keyframes pikachuPathDraw {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes pikachuTileVanish {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  35% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.76);
+    opacity: 0;
+  }
+}
+
+@keyframes pikachuTileShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-3px);
+  }
+  45% {
+    transform: translateX(3px);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+
+@keyframes pikachuTileHint {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045);
+  }
+}
+
+@keyframes pikachuFloatScore {
+  0% {
+    transform: translate(-50%, -12%) scale(0.82);
+    opacity: 0;
+  }
+  20% {
+    transform: translate(-50%, -58%) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -140%) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes pikachuBoardShuffle {
+  0% {
+    transform: scale(0.985);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes pikachuScoreBump {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.13);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes pikachuConfettiDrop {
+  0% {
+    transform: translateY(-10px) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(155px) rotate(110deg);
+    opacity: 0;
+  }
+}
+
+.pikachu-path-draw {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: pikachuPathDraw 125ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pikachu-tile-vanish {
+  animation: pikachuTileVanish 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pikachu-tile-shake {
+  animation: pikachuTileShake 220ms ease-in-out;
+}
+
+.pikachu-tile-hint {
+  animation: pikachuTileHint 1.05s ease-in-out infinite;
+}
+
+.pikachu-float-score {
+  animation: pikachuFloatScore 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.pikachu-board-shuffle {
+  animation: pikachuBoardShuffle 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-score-bump {
+  animation: pikachuScoreBump 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-confetti-bit {
+  animation: pikachuConfettiDrop 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes pikachuMoveFall {
+  0% { transform: translateY(-10px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes pikachuMoveRise {
+  0% { transform: translateY(10px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes pikachuMoveLeft {
+  0% { transform: translateX(10px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes pikachuMoveRight {
+  0% { transform: translateX(-10px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes pikachuMoveCollapse {
+  0% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+@keyframes pikachuMoveOutward {
+  0% { transform: scale(0.92); }
+  100% { transform: scale(1); }
+}
+
+@keyframes pikachuBoardRotate90 {
+  0% {
+    transform: rotate(-90deg) scale(0.94);
+    opacity: 0.7;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.pikachu-move-fall {
+  animation: pikachuMoveFall 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-move-rise {
+  animation: pikachuMoveRise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-move-left {
+  animation: pikachuMoveLeft 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-move-right {
+  animation: pikachuMoveRight 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-move-collapse {
+  animation: pikachuMoveCollapse 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-move-outward {
+  animation: pikachuMoveOutward 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pikachu-board-rotate {
+  animation: pikachuBoardRotate90 250ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 

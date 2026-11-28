@@ -98,6 +98,11 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               <div className="mt-0.5 font-mono text-xl font-extrabold tabular-nums text-white">
                 {records.totalMatchedPairs.toLocaleString('vi-VN')}
               </div>
+              {records.bestSurvivalStreak > 0 && (
+                <div className="text-[10.5px] text-rose-300">
+                  Sinh tồn tốt nhất: {records.bestSurvivalStreak} vòng
+                </div>
+              )}
             </div>
           </div>
 

@@ -37,24 +37,50 @@ export interface PikachuRecords {
   totalPlayed: number;
   totalWins: number;
   totalMatchedPairs: number;
+  bestSurvivalStreak: number;
+  bestSurvivalScore: number;
   bestByDifficulty: Record<PikachuDifficulty, DifficultyRecord>;
   leaderboard: PikachuLeaderboardEntry[];
 }
 
+export interface CampaignLevelRecord {
+  levelId: number;
+  completed: boolean;
+  stars: 0 | 1 | 2 | 3;
+  bestScore: number;
+  bestTimeSec: number | null;
+  bestMoves: number | null;
+  lastPlayedAt: string;
+}
+
+export interface PikachuCampaignProgress {
+  highestUnlockedLevel: number;
+  totalStars: number;
+  levels: Record<number, CampaignLevelRecord>;
+}
+
+export type PikachuPlayContext = 'classic' | 'campaign' | 'survival';
+
 export interface PikachuSavedProgress {
+  playContext?: PikachuPlayContext;
+  campaignLevelId?: number;
+  survivalStreak?: number;
   difficulty: PikachuDifficulty;
   basicMode: boolean;
   level: number;
   rows: number;
   cols: number;
   board: (string | null)[][];
+  mask?: boolean[][];
   score: number;
   moves: number;
+  movesLeft?: number | null;
   hintsUsed: number;
   shufflesUsed: number;
   combo: number;
   elapsedSec: number;
   remainingSec: number | null;
+  totalTimeSec?: number | null;
   initialPairs: number;
   matchedPairs: number;
   savedAt: string;
@@ -64,6 +90,7 @@ const GLOBAL_SETTINGS_KEY = 'relax_games_global_settings';
 const PIKACHU_SETTINGS_KEY = 'relax_games_pikachu_settings';
 const PIKACHU_RECORDS_KEY = 'relax_games_pikachu_records';
 const PIKACHU_PROGRESS_KEY = 'relax_games_pikachu_progress';
+const PIKACHU_CAMPAIGN_KEY = 'relax_games_pikachu_campaign';
 
 export const DEFAULT_GLOBAL_SETTINGS: RelaxGlobalSettings = {
   soundEnabled: true,
@@ -83,6 +110,8 @@ export const DEFAULT_PIKACHU_RECORDS: PikachuRecords = {
   totalPlayed: 0,
   totalWins: 0,
   totalMatchedPairs: 0,
+  bestSurvivalStreak: 0,
+  bestSurvivalScore: 0,
   bestByDifficulty: {
     easy: { bestScore: 0, bestTimeSec: null },
     normal: { bestScore: 0, bestTimeSec: null },
@@ -90,6 +119,12 @@ export const DEFAULT_PIKACHU_RECORDS: PikachuRecords = {
     challenge: { bestScore: 0, bestTimeSec: null },
   },
   leaderboard: [],
+};
+
+export const DEFAULT_CAMPAIGN_PROGRESS: PikachuCampaignProgress = {
+  highestUnlockedLevel: 1,
+  totalStars: 0,
+  levels: {},
 };
 
 function safeReadJson<T>(key: string): T | null {
@@ -198,6 +233,14 @@ export function loadPikachuRecords(): PikachuRecords {
     totalMatchedPairs:
       typeof parsed.totalMatchedPairs === 'number' && parsed.totalMatchedPairs >= 0
         ? parsed.totalMatchedPairs
+        : 0,
+    bestSurvivalStreak:
+      typeof parsed.bestSurvivalStreak === 'number' && parsed.bestSurvivalStreak >= 0
+        ? parsed.bestSurvivalStreak
+        : 0,
+    bestSurvivalScore:
+      typeof parsed.bestSurvivalScore === 'number' && parsed.bestSurvivalScore >= 0
+        ? parsed.bestSurvivalScore
         : 0,
     bestByDifficulty: {
       easy: cleanDiff('easy'),
@@ -313,4 +356,111 @@ export function clearPikachuProgress(): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function recordSurvivalProgress(params: {
+  streak: number;
+  score: number;
+}): { records: PikachuRecords; isNewStreak: boolean } {
+  const current = loadPikachuRecords();
+  const isNewStreak = params.streak > current.bestSurvivalStreak;
+  const next: PikachuRecords = {
+    ...current,
+    bestSurvivalStreak: Math.max(current.bestSurvivalStreak, params.streak),
+    bestSurvivalScore: Math.max(current.bestSurvivalScore, params.score),
+  };
+  savePikachuRecords(next);
+  return { records: next, isNewStreak };
+}
+
+export function loadPikachuCampaignProgress(): PikachuCampaignProgress {
+  const parsed = safeReadJson<Partial<PikachuCampaignProgress>>(PIKACHU_CAMPAIGN_KEY);
+  if (!parsed || typeof parsed !== 'object') {
+    return { highestUnlockedLevel: 1, totalStars: 0, levels: {} };
+  }
+  const cleanLevels: Record<number, CampaignLevelRecord> = {};
+  let starsSum = 0;
+  if (parsed.levels && typeof parsed.levels === 'object') {
+    for (const [k, raw] of Object.entries(parsed.levels)) {
+      const id = Number(k);
+      if (!Number.isInteger(id) || id < 1 || !raw || typeof raw !== 'object') continue;
+      const stars: 0 | 1 | 2 | 3 =
+        raw.stars === 3 ? 3 : raw.stars === 2 ? 2 : raw.stars === 1 ? 1 : 0;
+      starsSum += stars;
+      cleanLevels[id] = {
+        levelId: id,
+        completed: Boolean(raw.completed),
+        stars,
+        bestScore: typeof raw.bestScore === 'number' && raw.bestScore >= 0 ? raw.bestScore : 0,
+        bestTimeSec:
+          typeof raw.bestTimeSec === 'number' && raw.bestTimeSec >= 0 ? raw.bestTimeSec : null,
+        bestMoves: typeof raw.bestMoves === 'number' && raw.bestMoves >= 0 ? raw.bestMoves : null,
+        lastPlayedAt:
+          typeof raw.lastPlayedAt === 'string' ? raw.lastPlayedAt : new Date().toISOString(),
+      };
+    }
+  }
+  const unlocked =
+    typeof parsed.highestUnlockedLevel === 'number' && parsed.highestUnlockedLevel >= 1
+      ? Math.floor(parsed.highestUnlockedLevel)
+      : 1;
+  return {
+    highestUnlockedLevel: unlocked,
+    totalStars: starsSum,
+    levels: cleanLevels,
+  };
+}
+
+export function saveCampaignLevelResult(params: {
+  levelId: number;
+  stars: 1 | 2 | 3;
+  score: number;
+  timeSec: number;
+  moves: number;
+  maxLevels: number;
+}): { progress: PikachuCampaignProgress; isNewBestScore: boolean; isNewBestTime: boolean } {
+  const current = loadPikachuCampaignProgress();
+  const prev = current.levels[params.levelId];
+  const isNewBestScore = !prev || params.score > prev.bestScore;
+  const isNewBestTime =
+    !prev || prev.bestTimeSec === null || params.timeSec < prev.bestTimeSec;
+
+  const updatedRecord: CampaignLevelRecord = {
+    levelId: params.levelId,
+    completed: true,
+    stars: Math.max(prev?.stars ?? 0, params.stars) as 1 | 2 | 3,
+    bestScore: Math.max(prev?.bestScore ?? 0, params.score),
+    bestTimeSec:
+      prev?.bestTimeSec !== null && prev?.bestTimeSec !== undefined
+        ? Math.min(prev.bestTimeSec, params.timeSec)
+        : params.timeSec,
+    bestMoves:
+      prev?.bestMoves !== null && prev?.bestMoves !== undefined
+        ? Math.min(prev.bestMoves, params.moves)
+        : params.moves,
+    lastPlayedAt: new Date().toISOString(),
+  };
+
+  const nextLevels: Record<number, CampaignLevelRecord> = {
+    ...current.levels,
+    [params.levelId]: updatedRecord,
+  };
+
+  let totalStars = 0;
+  for (const rec of Object.values(nextLevels)) {
+    totalStars += rec.stars;
+  }
+
+  const nextUnlocked = Math.min(
+    params.maxLevels,
+    Math.max(current.highestUnlockedLevel, params.levelId + 1)
+  );
+
+  const nextProgress: PikachuCampaignProgress = {
+    highestUnlockedLevel: nextUnlocked,
+    totalStars,
+    levels: nextLevels,
+  };
+  safeWriteJson(PIKACHU_CAMPAIGN_KEY, nextProgress);
+  return { progress: nextProgress, isNewBestScore, isNewBestTime };
 }

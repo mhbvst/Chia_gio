@@ -2,18 +2,22 @@ import React from 'react';
 import {
   Grid3X3,
   Lightbulb,
+  Map,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { PikachuPlayContext } from '../GameStorage';
 
 interface GameControlsProps {
+  playContext?: PikachuPlayContext;
   soundEnabled: boolean;
   shufflesLeft: number;
   hintsLeft: number;
@@ -26,12 +30,14 @@ interface GameControlsProps {
   onHint: () => void;
   onToggleBasicMode: () => void;
   onOpenSettings: () => void;
+  onOpenLevelSelect?: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
   onToggleFullscreen: () => void;
 }
 
 export const GameControls: React.FC<GameControlsProps> = ({
+  playContext = 'campaign',
   soundEnabled,
   shufflesLeft,
   hintsLeft,
@@ -44,22 +50,26 @@ export const GameControls: React.FC<GameControlsProps> = ({
   onHint,
   onToggleBasicMode,
   onOpenSettings,
+  onOpenLevelSelect,
   onTogglePause,
   onRestart,
   onToggleFullscreen,
 }) => {
+  const dockBtnClass =
+    'inline-flex items-center gap-2 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl border border-cyan-200/15 bg-gradient-to-b from-[#204558]/95 to-[#163343]/95 hover:from-[#27536A] hover:to-[#1C4053] text-slate-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_3px_8px_rgba(3,12,22,0.3)] transition-all active:translate-y-[1px] cursor-pointer whitespace-nowrap';
+
   return (
-    <div className="w-full max-w-[820px] mx-auto flex flex-col items-center gap-2">
+    <div className="w-full max-w-[876px] mx-auto flex flex-col items-center gap-2">
       {/* Primary 5-button arcade dock matching reference screenshot */}
       <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
         <button
           type="button"
           onClick={onToggleSound}
           aria-pressed={soundEnabled}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl border border-white/15 bg-[#1B3A4B]/90 hover:bg-[#234C61] text-slate-100 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+          className={dockBtnClass}
         >
           {soundEnabled ? (
-            <Volume2 className="w-4 h-4 text-slate-200 shrink-0" />
+            <Volume2 className="w-4 h-4 text-sky-200 shrink-0" />
           ) : (
             <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
           )}
@@ -71,10 +81,13 @@ export const GameControls: React.FC<GameControlsProps> = ({
           disabled={paused || shufflesLeft <= 0}
           onClick={onShuffle}
           title={`Xáo trộn các ô còn lại trên bàn (còn ${shufflesLeft} lượt)`}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl border border-white/15 bg-[#1B3A4B]/90 hover:bg-[#234C61] text-slate-100 shadow-sm transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+          className={`${dockBtnClass} disabled:opacity-45 disabled:cursor-not-allowed`}
         >
-          <Shuffle className="w-4 h-4 text-slate-200 shrink-0" />
-          <span>Đổi vị trí</span>
+          <Shuffle className="w-4 h-4 text-violet-200 shrink-0" />
+          <span>
+            Đổi vị trí
+            {playContext !== 'classic' ? ` (${shufflesLeft})` : ''}
+          </span>
         </button>
 
         <button
@@ -82,7 +95,7 @@ export const GameControls: React.FC<GameControlsProps> = ({
           disabled={paused || hintsLeft <= 0}
           onClick={onHint}
           title={`Làm nổi bật một cặp có thể ghép hợp lệ (còn ${hintsLeft} lượt)`}
-          className="relative inline-flex items-center gap-2 min-h-[42px] px-5 py-2 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-b from-[#FDE047] to-[#FACC15] hover:from-[#FEF08A] hover:to-[#FDE047] text-slate-950 border border-amber-300 shadow-[0_6px_18px_rgba(250,204,21,0.3)] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+          className="relative inline-flex items-center gap-2 min-h-[42px] px-5 py-2 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-b from-[#FDE047] to-[#FACC15] hover:from-[#FEF08A] hover:to-[#FDE047] text-slate-950 border border-amber-200 shadow-[inset_0_1.5px_0_rgba(255,255,255,0.65),0_6px_18px_rgba(250,204,21,0.32)] transition-all active:translate-y-[1px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
         >
           <Lightbulb className="w-4 h-4 shrink-0" />
           <span>Gợi ý</span>
@@ -94,22 +107,34 @@ export const GameControls: React.FC<GameControlsProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          title="Chọn cỡ bàn và độ khó"
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl border border-white/15 bg-[#1B3A4B]/90 hover:bg-[#234C61] text-slate-100 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <Grid3X3 className="w-4 h-4 text-slate-200 shrink-0" />
-          <span>Cỡ bàn</span>
-        </button>
+        {playContext === 'classic' ? (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Chọn cỡ bàn và độ khó"
+            className={dockBtnClass}
+          >
+            <Grid3X3 className="w-4 h-4 text-emerald-200 shrink-0" />
+            <span>Cỡ bàn</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenLevelSelect}
+            title="Mở bản đồ chọn màn chơi"
+            className={dockBtnClass}
+          >
+            <Map className="w-4 h-4 text-emerald-200 shrink-0" />
+            <span>Chọn màn</span>
+          </button>
+        )}
 
         <button
           type="button"
           onClick={onRestart}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl border border-white/15 bg-[#1B3A4B]/90 hover:bg-[#234C61] text-slate-100 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+          className={dockBtnClass}
         >
-          <RotateCcw className="w-4 h-4 text-slate-200 shrink-0" />
+          <RotateCcw className="w-4 h-4 text-amber-200 shrink-0" />
           <span>Chơi lại</span>
         </button>
       </div>
@@ -120,7 +145,11 @@ export const GameControls: React.FC<GameControlsProps> = ({
           type="button"
           onClick={onToggleBasicMode}
           aria-pressed={basicMode}
-          title="Bật/tắt chế độ Cơ bản: tắt đồng hồ đếm ngược & giảm hiệu ứng"
+          title={
+            playContext === 'classic'
+              ? 'Bật/tắt chế độ Cơ bản: tắt đồng hồ đếm ngược & giảm hiệu ứng'
+              : 'Bật/tắt chế độ giảm hiệu ứng chuyển động'
+          }
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
             basicMode
               ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
@@ -128,7 +157,15 @@ export const GameControls: React.FC<GameControlsProps> = ({
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>{basicMode ? 'Chế độ Cơ bản: Bật' : 'Chế độ Cơ bản'}</span>
+          <span>
+            {playContext === 'classic'
+              ? basicMode
+                ? 'Chế độ Cơ bản: Bật'
+                : 'Chế độ Cơ bản'
+              : basicMode
+              ? 'Giảm hiệu ứng: Bật'
+              : 'Giảm hiệu ứng'}
+          </span>
         </button>
 
         <button
@@ -143,6 +180,18 @@ export const GameControls: React.FC<GameControlsProps> = ({
           )}
           <span>{paused ? 'Tiếp tục (Esc)' : 'Tạm dừng (Esc)'}</span>
         </button>
+
+        {playContext !== 'classic' && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Cài đặt tên người chơi & âm thanh"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+            <span>Cài đặt</span>
+          </button>
+        )}
 
         {supportsFullscreen && (
           <button

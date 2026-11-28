@@ -1,4 +1,6 @@
-import pikachuCoverImg from '../assets/images/relax_pikachu_cover_1795777279234.jpg';
+import pikachuCoverWebp from '../assets/images/relax_pikachu_cover_1795777279234.webp';
+import pikachuCoverMobileWebp from '../assets/images/relax_pikachu_cover_1795777279234_600w.webp';
+import pikachuCoverLqip from '../assets/images/relax_pikachu_cover_1795777279234_lqip.webp?inline';
 
 export type RelaxGameId =
   | 'pikachu'
@@ -18,6 +20,8 @@ export interface RelaxGameCatalogItem {
   genre: string;
   status: 'available' | 'coming_soon';
   coverImage?: string;
+  coverSrcSet?: string;
+  coverLqip?: string;
   accentHex: string;
 }
 
@@ -30,7 +34,9 @@ export const RELAX_GAME_LIBRARY: RelaxGameCatalogItem[] = [
       'Ghép đôi các nhân vật Pokémon pixel cổ điển bằng đường nối tối đa 3 đoạn thẳng. Hỗ trợ nhiều độ khó, gợi ý, đổi vị trí và lưu kỷ lục.',
     genre: 'Xếp hình · Nối cặp',
     status: 'available',
-    coverImage: pikachuCoverImg,
+    coverImage: pikachuCoverWebp,
+    coverSrcSet: `${pikachuCoverMobileWebp} 600w, ${pikachuCoverWebp} 1200w`,
+    coverLqip: pikachuCoverLqip,
     accentHex: '#F59E0B',
   },
   {

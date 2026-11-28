@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -8,7 +8,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import relaxBannerImg from '../assets/images/relax_hub_banner_1795777279771.jpg';
+import relaxBannerWebp from '../assets/images/relax_hub_banner_1795777279771.webp';
+import relaxBannerMobileWebp from '../assets/images/relax_hub_banner_1795777279771_688w.webp';
+import relaxBannerLqip from '../assets/images/relax_hub_banner_1795777279771_lqip.webp?inline';
 import { RELAX_GAME_LIBRARY, RelaxGameCatalogItem, RelaxGameId } from './GameLibrary';
 import { soundManager } from './GameSound';
 import {
@@ -109,6 +111,16 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
   );
   const [records, setRecords] = useState<PikachuRecords>(() => loadPikachuRecords());
   const [bannerImgError, setBannerImgError] = useState(false);
+  const [bannerLoaded, setBannerLoaded] = useState(false);
+  const [coverLoadedMap, setCoverLoadedMap] = useState<Record<string, boolean>>({});
+  const bannerImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    const img = bannerImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setBannerLoaded(true);
+    }
+  }, [activeGame]);
 
   useEffect(() => {
     soundManager.setEnabled(soundEnabled);
@@ -192,13 +204,44 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
         className="relative rounded-2xl overflow-hidden border border-[#B6CBE3] dark:border-slate-800 bg-[#0A1E2E] text-white shadow-md min-h-[210px] sm:min-h-[240px] flex items-center"
       >
         {!bannerImgError ? (
-          <img
-            src={relaxBannerImg}
-            alt="Không gian giải trí retro thư giãn"
-            referrerPolicy="no-referrer"
-            onError={() => setBannerImgError(true)}
-            className="absolute inset-0 w-full h-full object-cover object-center"
-          />
+          <>
+            <img
+              src={relaxBannerLqip}
+              alt=""
+              aria-hidden="true"
+              width={32}
+              height={18}
+              decoding="sync"
+              className={`absolute inset-0 w-full h-full object-cover object-center scale-105 blur-md transition-opacity duration-500 pointer-events-none select-none ${
+                bannerLoaded ? 'opacity-0' : 'opacity-100'
+              }`}
+            />
+            <picture>
+              <source
+                type="image/webp"
+                srcSet={`${relaxBannerMobileWebp} 688w, ${relaxBannerWebp} 1376w`}
+                sizes="(max-width: 640px) 688px, (max-width: 1024px) 1024px, 1376px"
+              />
+              <img
+                ref={bannerImgRef}
+                src={relaxBannerWebp}
+                srcSet={`${relaxBannerMobileWebp} 688w, ${relaxBannerWebp} 1376w`}
+                sizes="(max-width: 640px) 688px, (max-width: 1024px) 1024px, 1376px"
+                alt="Không gian giải trí retro thư giãn"
+                width={1376}
+                height={768}
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
+                referrerPolicy="no-referrer"
+                onLoad={() => setBannerLoaded(true)}
+                onError={() => setBannerImgError(true)}
+                className={`absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300 ease-out ${
+                  bannerLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            </picture>
+          </>
         ) : (
           <div
             className="absolute inset-0 bg-gradient-to-br from-[#0A1E2E] via-[#12384D] to-[#081521]"
@@ -284,12 +327,40 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
                 {/* Card Media */}
                 <div className="relative aspect-[16/10] bg-[#0B1E2E] overflow-hidden flex items-center justify-center">
                   {game.coverImage ? (
-                    <img
-                      src={game.coverImage}
-                      alt={game.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
+                    <>
+                      {game.coverLqip && (
+                        <img
+                          src={game.coverLqip}
+                          alt=""
+                          aria-hidden="true"
+                          width={32}
+                          height={24}
+                          decoding="sync"
+                          className={`absolute inset-0 w-full h-full object-cover scale-105 blur-md transition-opacity duration-500 pointer-events-none select-none ${
+                            coverLoadedMap[game.id] ? 'opacity-0' : 'opacity-100'
+                          }`}
+                        />
+                      )}
+                      <img
+                        src={game.coverImage}
+                        srcSet={game.coverSrcSet}
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 340px"
+                        alt={game.title}
+                        width={1200}
+                        height={896}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onLoad={() =>
+                          setCoverLoadedMap((prev) =>
+                            prev[game.id] ? prev : { ...prev, [game.id]: true }
+                          )
+                        }
+                        className={`relative w-full h-full object-cover transition-opacity duration-300 ${
+                          !game.coverLqip || coverLoadedMap[game.id] ? 'opacity-100' : 'opacity-0'
+                        }`}
+                      />
+                    </>
                   ) : (
                     <div className="w-full h-full bg-gradient-to-br from-[#0F273B] via-[#13324A] to-[#091824] flex items-center justify-center p-4">
                       {renderUpcomingArtwork(game)}

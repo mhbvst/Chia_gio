@@ -1,17 +1,36 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Play, Pause, RotateCcw, Home } from 'lucide-react';
 import { PikachuSpriteDef } from './GameAssets';
-import { BoardMatrix, GridPoint } from './GameEngine';
+import { BoardMatrix, GridPoint, MovementMechanic } from './GameEngine';
 import { PikachuTile } from './PikachuTile';
+
+export interface FloatingScoreItem {
+  id: number;
+  r: number;
+  c: number;
+  points: number;
+  combo: number;
+}
+
+export interface BoardMovementCue {
+  key: number;
+  mechanic: MovementMechanic;
+  rotated: boolean;
+}
 
 interface PikachuBoardProps {
   board: BoardMatrix;
+  mask?: boolean[][];
   spriteMap: Record<string, PikachuSpriteDef>;
   selected: GridPoint | null;
   hintPair: { a: GridPoint; b: GridPoint } | null;
+  hintPath?: GridPoint[] | null;
   activePath: GridPoint[] | null;
   matchedFlashKeys: Set<string>;
   mismatchKeys: Set<string>;
+  floatingScores?: FloatingScoreItem[];
+  shuffleAnimKey?: number;
+  movementCue?: BoardMovementCue | null;
   basicMode: boolean;
   paused: boolean;
   onTileSelect: (pt: GridPoint) => void;
@@ -30,14 +49,40 @@ function toSvgCoord(pt: GridPoint, rows: number, cols: number): { x: number; y: 
   return { x, y };
 }
 
+function getMovementTileClass(mechanic: MovementMechanic | undefined): string {
+  switch (mechanic) {
+    case 'fall':
+      return 'pikachu-move-fall';
+    case 'rise':
+      return 'pikachu-move-rise';
+    case 'shiftLeft':
+      return 'pikachu-move-left';
+    case 'shiftRight':
+      return 'pikachu-move-right';
+    case 'centerCollapseH':
+    case 'centerCollapseV':
+    case 'centerCollapse4':
+      return 'pikachu-move-collapse';
+    case 'outward':
+      return 'pikachu-move-outward';
+    default:
+      return '';
+  }
+}
+
 export const PikachuBoard: React.FC<PikachuBoardProps> = ({
   board,
+  mask,
   spriteMap,
   selected,
   hintPair,
+  hintPath,
   activePath,
   matchedFlashKeys,
   mismatchKeys,
+  floatingScores = [],
+  shuffleAnimKey = 0,
+  movementCue,
   basicMode,
   paused,
   onTileSelect,
@@ -48,9 +93,45 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
   const rows = board.length;
   const cols = board[0]?.length ?? 0;
 
-  // Calibrate board width so 48px-based pixel sprites align crisply (1x=48px, 2x Retina=96px) while keeping the full board visible
+  const [shufflePulse, setShufflePulse] = useState(false);
+  const [activeMoveCue, setActiveMoveCue] = useState<BoardMovementCue | null>(null);
+
+  useEffect(() => {
+    if (!shuffleAnimKey || basicMode) {
+      setShufflePulse(false);
+      return;
+    }
+    setShufflePulse(true);
+    const id = window.setTimeout(() => setShufflePulse(false), 210);
+    return () => window.clearTimeout(id);
+  }, [shuffleAnimKey, basicMode]);
+
+  useEffect(() => {
+    if (!movementCue || movementCue.mechanic === 'static' || basicMode) {
+      setActiveMoveCue(null);
+      return;
+    }
+    setActiveMoveCue(movementCue);
+    const id = window.setTimeout(
+      () => setActiveMoveCue(null),
+      movementCue.rotated ? 260 : 200
+    );
+    return () => window.clearTimeout(id);
+  }, [movementCue, basicMode]);
+
+  // Calibrate board width cleanly across 4..16 columns
   const maxBoardWidthPx =
-    cols >= 16 ? 860 : cols >= 12 ? 700 : cols >= 10 ? 560 : 440;
+    cols >= 16
+      ? 860
+      : cols >= 14
+      ? 770
+      : cols >= 12
+      ? 680
+      : cols >= 10
+      ? 560
+      : cols >= 8
+      ? 460
+      : 360;
 
   const polylinePoints =
     activePath && activePath.length >= 2
@@ -62,14 +143,35 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
           .join(' ')
       : null;
 
+  const activeStart =
+    activePath && activePath.length >= 2 ? toSvgCoord(activePath[0], rows, cols) : null;
+  const activeEnd =
+    activePath && activePath.length >= 2
+      ? toSvgCoord(activePath[activePath.length - 1], rows, cols)
+      : null;
+
+  const hintPolylinePoints =
+    !activePath && hintPath && hintPath.length >= 2 && !basicMode
+      ? hintPath
+          .map((pt) => {
+            const { x, y } = toSvgCoord(pt, rows, cols);
+            return `${x},${y}`;
+          })
+          .join(' ')
+      : null;
+
+  const tileMoveClass = activeMoveCue ? getMovementTileClass(activeMoveCue.mechanic) : '';
+  const rotateBoardClass =
+    activeMoveCue && activeMoveCue.rotated ? 'pikachu-board-rotate' : '';
+
   return (
     <div className="w-full flex justify-center">
       <div
-        className="relative w-full p-1 sm:p-1.5 select-none"
-        style={{ maxWidth: `${maxBoardWidthPx}px` }}
+        className="relative w-full rounded-2xl bg-[#071B29]/70 border border-cyan-300/15 shadow-[inset_0_2px_12px_rgba(0,0,0,0.42),0_12px_28px_rgba(2,10,18,0.45)] p-1.5 sm:p-2 select-none"
+        style={{ maxWidth: `${maxBoardWidthPx + 16}px` }}
       >
         <div
-          className="relative w-full grid gap-[2px]"
+          className={`relative w-full grid gap-[2.5px] ${shufflePulse ? 'pikachu-board-shuffle' : ''} ${rotateBoardClass}`}
           style={{
             gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
           }}
@@ -77,6 +179,7 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
           {board.map((rowArr, r) =>
             rowArr.map((spriteId, c) => {
               const key = pointKey(r, c);
+              const isVoidCell = mask ? !mask[r]?.[c] : false;
               const isSelected = Boolean(selected && selected.r === r && selected.c === c);
               const isHinted = Boolean(
                 hintPair &&
@@ -90,16 +193,39 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
                 <PikachuTile
                   key={key}
                   sprite={spriteId ? spriteMap[spriteId] : undefined}
+                  isVoidCell={isVoidCell}
                   isSelected={isSelected}
                   isHinted={isHinted}
                   isMatchedFlash={isMatchedFlash}
                   isMismatchShake={isMismatchShake}
+                  moveAnimClass={spriteId ? tileMoveClass : ''}
                   basicMode={basicMode}
                   disabled={paused || !spriteId}
                   onSelect={() => onTileSelect({ r, c })}
                 />
               );
             })
+          )}
+
+          {/* Subtle dashed Hint path preview when Hint is active */}
+          {hintPolylinePoints && (
+            <svg
+              viewBox={`0 0 ${cols} ${rows}`}
+              className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-15"
+              aria-hidden="true"
+            >
+              <polyline
+                points={hintPolylinePoints}
+                fill="none"
+                stroke="#38BDF8"
+                strokeOpacity="0.6"
+                strokeWidth="2.5"
+                strokeDasharray="6 5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
           )}
 
           {/* SVG Path Overlay: aligns 1:1 with grid cells & extends smoothly into outer ring */}
@@ -112,26 +238,75 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
               {!basicMode && (
                 <polyline
                   points={polylinePoints}
+                  pathLength={100}
                   fill="none"
                   stroke="#FACC15"
-                  strokeOpacity="0.45"
+                  strokeOpacity="0.5"
                   strokeWidth="8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   vectorEffect="non-scaling-stroke"
+                  className="pikachu-path-draw"
                 />
               )}
               <polyline
                 points={polylinePoints}
+                pathLength={100}
                 fill="none"
                 stroke="#38BDF8"
                 strokeWidth="3.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 vectorEffect="non-scaling-stroke"
+                className={basicMode ? '' : 'pikachu-path-draw'}
               />
+              {!basicMode && activeStart && activeEnd && (
+                <>
+                  <circle
+                    cx={activeStart.x}
+                    cy={activeStart.y}
+                    r="0.14"
+                    fill="#FEF08A"
+                    stroke="#38BDF8"
+                    strokeWidth="0.06"
+                  />
+                  <circle
+                    cx={activeEnd.x}
+                    cy={activeEnd.y}
+                    r="0.14"
+                    fill="#FEF08A"
+                    stroke="#38BDF8"
+                    strokeWidth="0.06"
+                  />
+                </>
+              )}
             </svg>
           )}
+
+          {/* Lightweight Floating Score Popups on valid matches */}
+          {!basicMode &&
+            cols > 0 &&
+            rows > 0 &&
+            floatingScores.map((item) => (
+              <div
+                key={item.id}
+                aria-hidden="true"
+                className="pointer-events-none absolute z-30 pikachu-float-score"
+                style={{
+                  left: `${((item.c + 0.5) / cols) * 100}%`,
+                  top: `${((item.r + 0.5) / rows) * 100}%`,
+                }}
+              >
+                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0A2536]/95 border border-amber-300/60 shadow-[0_4px_12px_rgba(0,0,0,0.45)] font-mono text-xs sm:text-sm font-extrabold text-amber-300 whitespace-nowrap">
+                  <span>+{item.points}</span>
+                  {item.combo >= 2 && (
+                    <span className="text-[10px] font-extrabold text-sky-300">
+                      ×{item.combo}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
         </div>
 
         {/* Pause Screen Overlay (hides tiles cleanly while paused) */}

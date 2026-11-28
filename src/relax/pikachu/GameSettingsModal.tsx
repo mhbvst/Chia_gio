@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Grid3X3, RotateCw, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
-import { PikachuDifficulty } from '../GameStorage';
+import { PikachuDifficulty, PikachuPlayContext } from '../GameStorage';
 import { PIKACHU_DIFFICULTIES } from './GameEngine';
 
 interface GameSettingsModalProps {
   open: boolean;
+  playContext?: PikachuPlayContext;
   difficulty: PikachuDifficulty;
   basicMode: boolean;
   soundEnabled: boolean;
@@ -25,6 +26,7 @@ const DIFF_ORDER: PikachuDifficulty[] = ['easy', 'normal', 'hard', 'challenge'];
 
 export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
   open,
+  playContext = 'classic',
   difficulty,
   basicMode,
   soundEnabled,
@@ -38,14 +40,19 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
   const [draftSound, setDraftSound] = useState(soundEnabled);
   const [draftPortrait, setDraftPortrait] = useState(portraitBoard);
   const [draftName, setDraftName] = useState(playerName);
+  const [boardChoiceTouched, setBoardChoiceTouched] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setDraftDiff(difficulty);
-    setDraftBasic(basicMode);
-    setDraftSound(soundEnabled);
-    setDraftPortrait(portraitBoard);
-    setDraftName(playerName);
+    if (open && !wasOpenRef.current) {
+      setDraftDiff(difficulty);
+      setDraftBasic(basicMode);
+      setDraftSound(soundEnabled);
+      setDraftPortrait(portraitBoard);
+      setDraftName(playerName);
+      setBoardChoiceTouched(false);
+    }
+    wasOpenRef.current = open;
   }, [open, difficulty, basicMode, soundEnabled, portraitBoard, playerName]);
 
   useEffect(() => {
@@ -59,7 +66,9 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
 
   if (!open) return null;
 
-  const restartRequired = draftDiff !== difficulty || draftPortrait !== portraitBoard;
+  const classicChanged = draftDiff !== difficulty || draftPortrait !== portraitBoard;
+  const restartRequired =
+    playContext === 'classic' ? classicChanged : boardChoiceTouched || classicChanged;
 
   return (
     <div
@@ -69,9 +78,12 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-cyan-400/20 bg-[#0D2130] text-slate-100 shadow-2xl overflow-hidden">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl border border-cyan-400/20 bg-[#0D2130] text-slate-100 shadow-2xl overflow-hidden"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-[#0A1A26]">
           <div className="flex items-center gap-2.5">
             <Grid3X3 className="w-5 h-5 text-sky-400" />
@@ -110,11 +122,15 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setDraftDiff(id)}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setDraftDiff(id);
+                      setBoardChoiceTouched(true);
+                    }}
                     className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                       active
                         ? 'border-amber-400 bg-amber-400/15 text-white'
-                        : 'border-white/10 bg-[#132E41] text-slate-300 hover:border-white/25'
+                        : 'border-white/10 bg-[#132E41] text-slate-300 hover:border-white/25 hover:bg-[#183850]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -137,7 +153,10 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => setDraftPortrait((v) => !v)}
+              onClick={() => {
+                setDraftPortrait((v) => !v);
+                setBoardChoiceTouched(true);
+              }}
               className={`flex items-center justify-between gap-3 p-3 rounded-xl border text-left cursor-pointer transition-colors ${
                 draftPortrait
                   ? 'border-sky-400/60 bg-sky-500/15 text-white'
@@ -218,7 +237,9 @@ export const GameSettingsModal: React.FC<GameSettingsModalProps> = ({
 
           {restartRequired && (
             <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              Thay đổi độ khó hoặc chiều bàn chơi sẽ khởi tạo lại bàn chơi mới.
+              {playContext === 'classic'
+                ? 'Thay đổi độ khó hoặc chiều bàn chơi sẽ khởi tạo lại bàn chơi mới.'
+                : 'Chọn độ khó hoặc chiều bàn chơi sẽ chuyển sang chế độ Chơi tự do với bàn chơi mới.'}
             </div>
           )}
         </div>

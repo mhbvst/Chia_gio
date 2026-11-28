@@ -19,7 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { RelaxMenu } from './relax/RelaxMenu';
-import radiologyBannerImg from './assets/images/xray_department_banner_1795454558629.jpg';
+import radiologyBannerWebp from './assets/images/xray_department_banner_1795454558629.webp';
+import radiologyBannerMobileWebp from './assets/images/xray_department_banner_1795454558629_688w.webp';
+import radiologyBannerLqip from './assets/images/xray_department_banner_1795454558629_lqip.webp?inline';
 import {
   MACHINES,
   MachineKey,
@@ -283,6 +285,15 @@ export default function App() {
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [logoError, setLogoError] = useState(false);
   const [bannerError, setBannerError] = useState(false);
+  const [bannerLoaded, setBannerLoaded] = useState(false);
+  const bannerImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    const img = bannerImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setBannerLoaded(true);
+    }
+  }, []);
 
   // ===== Modals & Auth =====
   const [authConfigured, setAuthConfigured] = useState<boolean>(false);
@@ -1675,13 +1686,45 @@ export default function App() {
                   className="no-print relative h-[92px] sm:h-[104px] rounded-xl overflow-hidden border border-[#B6CBE3] dark:border-slate-800 bg-[#083578] shadow-[0_2px_10px_rgba(8,53,120,0.12)]"
                 >
                   {!bannerError ? (
-                    <img
-                      src={radiologyBannerImg}
-                      alt="Phòng chụp X-quang kỹ thuật số Bệnh viện"
-                      referrerPolicy="no-referrer"
-                      onError={() => setBannerError(true)}
-                      className="absolute inset-0 w-full h-full object-cover object-[78%_48%]"
-                    />
+                    <>
+                      {/* Instant inline LQIP placeholder for zero-flicker progressive reveal */}
+                      <img
+                        src={radiologyBannerLqip}
+                        alt=""
+                        aria-hidden="true"
+                        width={32}
+                        height={18}
+                        decoding="sync"
+                        className={`absolute inset-0 w-full h-full object-cover object-[78%_48%] scale-105 blur-md transition-opacity duration-500 pointer-events-none select-none ${
+                          bannerLoaded ? 'opacity-0' : 'opacity-100'
+                        }`}
+                      />
+                      <picture>
+                        <source
+                          type="image/webp"
+                          srcSet={`${radiologyBannerMobileWebp} 688w, ${radiologyBannerWebp} 1376w`}
+                          sizes="(max-width: 640px) 688px, (max-width: 1024px) 1024px, 1376px"
+                        />
+                        <img
+                          ref={bannerImgRef}
+                          src={radiologyBannerWebp}
+                          srcSet={`${radiologyBannerMobileWebp} 688w, ${radiologyBannerWebp} 1376w`}
+                          sizes="(max-width: 640px) 688px, (max-width: 1024px) 1024px, 1376px"
+                          alt="Phòng chụp X-quang kỹ thuật số Bệnh viện"
+                          width={1376}
+                          height={768}
+                          loading="eager"
+                          decoding="async"
+                          fetchPriority="high"
+                          referrerPolicy="no-referrer"
+                          onLoad={() => setBannerLoaded(true)}
+                          onError={() => setBannerError(true)}
+                          className={`absolute inset-0 w-full h-full object-cover object-[78%_48%] transition-opacity duration-300 ease-out ${
+                            bannerLoaded ? 'opacity-100' : 'opacity-0'
+                          }`}
+                        />
+                      </picture>
+                    </>
                   ) : (
                     <div
                       className="absolute inset-0 bg-gradient-to-br from-[#06275B] via-[#0D4EA6] to-[#1D6CE0]"
