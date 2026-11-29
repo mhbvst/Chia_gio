@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Play, Pause, RotateCcw, Home } from 'lucide-react';
 import { PikachuSpriteDef } from './GameAssets';
-import { BoardMatrix, GridPoint, MovementMechanic } from './GameEngine';
+import { BoardMatrix, GridPoint, MovementMechanic, TileMovementDelta } from './GameEngine';
 import { PikachuTile } from './PikachuTile';
 
 export interface FloatingScoreItem {
@@ -16,6 +16,8 @@ export interface BoardMovementCue {
   key: number;
   mechanic: MovementMechanic;
   rotated: boolean;
+  moveDeltas?: Record<string, TileMovementDelta>;
+  durationMs?: number;
 }
 
 interface PikachuBoardProps {
@@ -112,10 +114,8 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
       return;
     }
     setActiveMoveCue(movementCue);
-    const id = window.setTimeout(
-      () => setActiveMoveCue(null),
-      movementCue.rotated ? 260 : 200
-    );
+    const timeoutMs = movementCue.durationMs ?? (movementCue.rotated ? 260 : 250);
+    const id = window.setTimeout(() => setActiveMoveCue(null), timeoutMs);
     return () => window.clearTimeout(id);
   }, [movementCue, basicMode]);
 
@@ -189,6 +189,10 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
               const isMatchedFlash = matchedFlashKeys.has(key);
               const isMismatchShake = mismatchKeys.has(key);
 
+              const moveDelta = activeMoveCue?.moveDeltas?.[key];
+              const fallbackTileMoveClass =
+                spriteId && activeMoveCue && !activeMoveCue.moveDeltas ? tileMoveClass : '';
+
               return (
                 <PikachuTile
                   key={key}
@@ -198,7 +202,9 @@ export const PikachuBoard: React.FC<PikachuBoardProps> = ({
                   isHinted={isHinted}
                   isMatchedFlash={isMatchedFlash}
                   isMismatchShake={isMismatchShake}
-                  moveAnimClass={spriteId ? tileMoveClass : ''}
+                  moveAnimClass={fallbackTileMoveClass}
+                  moveDelta={spriteId ? moveDelta : undefined}
+                  moveSeqParity={activeMoveCue ? activeMoveCue.key % 2 : 0}
                   basicMode={basicMode}
                   disabled={paused || !spriteId}
                   onSelect={() => onTileSelect({ r, c })}

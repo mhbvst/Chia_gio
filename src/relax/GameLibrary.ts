@@ -1,6 +1,7 @@
 import pikachuCoverWebp from '../assets/images/relax_pikachu_cover_1795777279234.webp';
 import pikachuCoverMobileWebp from '../assets/images/relax_pikachu_cover_1795777279234_600w.webp';
 import pikachuCoverLqip from '../assets/images/relax_pikachu_cover_1795777279234_lqip.webp?inline';
+import gomokuCoverImg from '../assets/images/gomoku_battle_cover_1795964961868.jpg';
 
 export type RelaxGameId =
   | 'pikachu'
@@ -71,12 +72,13 @@ export const RELAX_GAME_LIBRARY: RelaxGameCatalogItem[] = [
   },
   {
     id: 'caro',
-    title: 'Cờ Caro',
-    subtitle: 'Đấu trí 5 nước liên tiếp',
+    title: 'GOMOKU CLASSIC – ONLINE BATTLE',
+    subtitle: 'Cờ Caro Online Realtime',
     description:
-      'Chơi cờ X-O trên bàn cờ rộng với chế độ đấu máy thông minh hoặc chơi hai người trên cùng thiết bị.',
-    genre: 'Cờ bàn · Đối kháng',
-    status: 'coming_soon',
+      'Đấu trí 5 quân liên tiếp với AI 4 cấp độ, 2 người cùng thiết bị hoặc thách đấu trực tuyến hai thiết bị qua Internet theo thời gian thực.',
+    genre: 'Cờ bàn · Online',
+    status: 'available',
+    coverImage: gomokuCoverImg,
     accentHex: '#10B981',
   },
   {

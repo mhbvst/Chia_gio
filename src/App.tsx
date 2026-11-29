@@ -19,6 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import { RelaxMenu } from './relax/RelaxMenu';
+import type { RelaxGameId } from './relax/GameLibrary';
+import { GomokuIncomingInviteModal } from './relax/gomoku/GomokuModals';
+import { loadGomokuSettings } from './relax/gomoku/GomokuStorage';
+import type { GomokuMachineInvite, GomokuMachineOption } from './relax/gomoku/GomokuTypes';
+import { gomokuWsClient } from './relax/gomoku/gomokuWsClient';
 import radiologyBannerWebp from './assets/images/xray_department_banner_1795454558629.webp';
 import radiologyBannerMobileWebp from './assets/images/xray_department_banner_1795454558629_688w.webp';
 import radiologyBannerLqip from './assets/images/xray_department_banner_1795454558629_lqip.webp?inline';
@@ -223,6 +228,10 @@ export default function App() {
 
   // ===== Active Workspace Section & Sidebar state =====
   const [activeSection, setActiveSection] = useState<'schedule' | 'relax'>('schedule');
+  const [relaxMounted, setRelaxMounted] = useState(false);
+  const [requestedRelaxGame, setRequestedRelaxGame] = useState<RelaxGameId | null>(null);
+  const [pendingGomokuJoinRoomId, setPendingGomokuJoinRoomId] = useState<string | null>(null);
+  const [incomingGomokuInvite, setIncomingGomokuInvite] = useState<GomokuMachineInvite | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
   );
@@ -332,6 +341,7 @@ export default function App() {
     startTime: string;
     endTime: string;
     relativeNote: string;
+    isBeforeCurrent: boolean;
   } | null>(null);
 
   // ===== Toasts =====
@@ -580,6 +590,53 @@ export default function App() {
   const activeMachineConfig = dynamicMachineMap[activeMachine] || dynamicMachines[0];
   const activeSlots = statesByMachine[activeMachineConfig.key] || {};
 
+  const gomokuMachineOptions = useMemo<GomokuMachineOption[]>(
+    () =>
+      dynamicMachines.map((m) => ({
+        key: m.key,
+        name: m.name,
+        supervisor: m.supervisor,
+      })),
+    [dynamicMachines]
+  );
+
+  // Listen for real-time workstation invitations (even while on X-ray schedule view)
+  useEffect(() => {
+    const unsub = gomokuWsClient.subscribe((snap) => {
+      setIncomingGomokuInvite(snap.incomingInvite);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!lockedMachine && !relaxMounted) return;
+    const lockedCfg = lockedMachine ? dynamicMachineMap[lockedMachine] : null;
+    const gSettings = loadGomokuSettings();
+    gomokuWsClient.setPresence({
+      playerName: gSettings.playerName,
+      lockedMachineKey: lockedMachine,
+      lockedMachineName: lockedCfg?.name || null,
+    });
+  }, [lockedMachine, relaxMounted, dynamicMachineMap]);
+
+  // Support opening shared Gomoku invite URL (?gomokuRoom=XXXXXX)
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const roomCode = (url.searchParams.get('gomokuRoom') || '').trim().toUpperCase();
+      if (/^[A-Z0-9]{4,12}$/.test(roomCode)) {
+        setPendingGomokuJoinRoomId(roomCode);
+        setRequestedRelaxGame('caro');
+        setRelaxMounted(true);
+        setActiveSection('relax');
+        url.searchParams.delete('gomokuRoom');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+  }, []);
+
   const checkedCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const m of dynamicMachines) {
@@ -768,80 +825,99 @@ export default function App() {
     if (loadingStates) return;
 
     const nowSec = nowSecondsVN();
-    const nowMin = Math.floor(nowSec / 60);
 
-    type QuickPickCandidate = {
+    type OrderedSlot = {
       row: ScheduleRow;
       session: 'm' | 'a';
+      key: string;
       startTime: string;
       endTime: string;
-      diffSec: number;
-      absDiff: number;
-      isCurrentMinute: boolean;
+      startSec: number;
     };
 
-    const isBetterCandidate = (
-      cand: QuickPickCandidate,
-      currentBest: QuickPickCandidate | null
-    ): boolean => {
-      if (!currentBest) return true;
-      if (cand.isCurrentMinute !== currentBest.isCurrentMinute) {
-        return cand.isCurrentMinute;
-      }
-      if (cand.absDiff !== currentBest.absDiff) {
-        return cand.absDiff < currentBest.absDiff;
-      }
-      return cand.diffSec >= 0 && currentBest.diffSec < 0;
-    };
-
-    let best: QuickPickCandidate | null = null;
-
+    const orderedSlots: OrderedSlot[] = [];
     for (const row of activeMachineConfig.rows) {
       if (row.morningStart) {
-        const key = `m:${row.stt}`;
-        if (!activeSlots[key] && !pendingSlots[key]) {
-          const min = parseHHMM(row.morningStart);
-          if (min !== null) {
-            const diffSec = min * 60 - nowSec;
-            const cand: QuickPickCandidate = {
-              row,
-              session: 'm',
-              startTime: row.morningStart,
-              endTime: row.morningEnd,
-              diffSec,
-              absDiff: Math.abs(diffSec),
-              isCurrentMinute: min === nowMin,
-            };
-            if (isBetterCandidate(cand, best)) {
-              best = cand;
-            }
-          }
+        const min = parseHHMM(row.morningStart);
+        if (min !== null) {
+          orderedSlots.push({
+            row,
+            session: 'm',
+            key: `m:${row.stt}`,
+            startTime: row.morningStart,
+            endTime: row.morningEnd,
+            startSec: min * 60,
+          });
         }
       }
       if (row.afternoonStart) {
-        const key = `a:${row.stt}`;
-        if (!activeSlots[key] && !pendingSlots[key]) {
-          const min = parseHHMM(row.afternoonStart);
-          if (min !== null) {
-            const diffSec = min * 60 - nowSec;
-            const cand: QuickPickCandidate = {
-              row,
-              session: 'a',
-              startTime: row.afternoonStart,
-              endTime: row.afternoonEnd,
-              diffSec,
-              absDiff: Math.abs(diffSec),
-              isCurrentMinute: min === nowMin,
-            };
-            if (isBetterCandidate(cand, best)) {
-              best = cand;
-            }
+        const min = parseHHMM(row.afternoonStart);
+        if (min !== null) {
+          orderedSlots.push({
+            row,
+            session: 'a',
+            key: `a:${row.stt}`,
+            startTime: row.afternoonStart,
+            endTime: row.afternoonEnd,
+            startSec: min * 60,
+          });
+        }
+      }
+    }
+
+    orderedSlots.sort((a, b) => {
+      if (a.startSec !== b.startSec) return a.startSec - b.startSec;
+      if (a.session !== b.session) return a.session === 'm' ? -1 : 1;
+      return a.row.stt - b.row.stt;
+    });
+
+    const isEmptySlot = (slot: OrderedSlot) =>
+      !activeSlots[slot.key] && !pendingSlots[slot.key];
+
+    // Xác định khoảng thời gian "HIỆN TẠI" đang hiển thị (ca có giờ bắt đầu <= hiện tại gần nhất)
+    let currentIdx = -1;
+    for (let i = 0; i < orderedSlots.length; i++) {
+      if (orderedSlots[i].startSec <= nowSec) {
+        currentIdx = i;
+      }
+    }
+
+    let pickedIdx = -1;
+    let isBeforeCurrent = false;
+
+    // Ưu tiên 1: Khoảng thời gian ngay trước khoảng thời gian hiện tại đang hiển thị (nếu trống)
+    if (currentIdx - 1 >= 0 && isEmptySlot(orderedSlots[currentIdx - 1])) {
+      pickedIdx = currentIdx - 1;
+      isBeforeCurrent = true;
+    }
+    // Ưu tiên 2: Khoảng thời gian hiện tại đang hiển thị (nếu trống)
+    else if (currentIdx >= 0 && isEmptySlot(orderedSlots[currentIdx])) {
+      pickedIdx = currentIdx;
+      isBeforeCurrent = false;
+    }
+    // Ưu tiên 3: Tăng dần các khoảng thời gian tiếp theo khi đang trống
+    else {
+      const startAsc = currentIdx >= 0 ? currentIdx + 1 : 0;
+      for (let i = startAsc; i < orderedSlots.length; i++) {
+        if (isEmptySlot(orderedSlots[i])) {
+          pickedIdx = i;
+          isBeforeCurrent = false;
+          break;
+        }
+      }
+      // Dự phòng nếu các khung giờ từ hiện tại đến cuối ngày đã kín hoàn toàn
+      if (pickedIdx === -1 && currentIdx >= 2) {
+        for (let i = currentIdx - 2; i >= 0; i--) {
+          if (isEmptySlot(orderedSlots[i])) {
+            pickedIdx = i;
+            isBeforeCurrent = true;
+            break;
           }
         }
       }
     }
 
-    if (!best) {
+    if (pickedIdx === -1) {
       pushToast(
         'info',
         `Tất cả khung giờ hôm nay của máy ${activeMachineConfig.name} đều đã được chọn.`
@@ -849,17 +925,27 @@ export default function App() {
       return;
     }
 
+    const best = orderedSlots[pickedIdx];
+    const diffSec = best.startSec - nowSec;
+
     let relativeNote = 'Trùng thời gian hiện tại';
-    if (best.diffSec !== 0 && best.isCurrentMinute) {
-      relativeNote = `Trùng phút hiện tại (đã qua ${Math.abs(best.diffSec)} giây)`;
-    } else if (best.diffSec > 60) {
-      relativeNote = `Còn khoảng ${Math.round(best.diffSec / 60)} phút nữa so với hiện tại`;
-    } else if (best.diffSec > 0) {
-      relativeNote = `Còn ${best.diffSec} giây nữa so với hiện tại`;
-    } else if (best.diffSec < -60) {
-      relativeNote = `Đã qua khoảng ${Math.round(Math.abs(best.diffSec) / 60)} phút so với hiện tại`;
-    } else if (best.diffSec < 0) {
-      relativeNote = `Đã qua ${Math.abs(best.diffSec)} giây so với hiện tại`;
+    if (pickedIdx === currentIdx) {
+      relativeNote =
+        diffSec === 0
+          ? 'Đang ở khung giờ hiện tại'
+          : `Khung giờ hiện tại đang hiển thị (đã qua ${
+              Math.abs(diffSec) >= 60
+                ? `${Math.round(Math.abs(diffSec) / 60)} phút`
+                : `${Math.abs(diffSec)} giây`
+            } từ lúc bắt đầu)`;
+    } else if (diffSec > 60) {
+      relativeNote = `Còn khoảng ${Math.round(diffSec / 60)} phút nữa so với hiện tại`;
+    } else if (diffSec > 0) {
+      relativeNote = `Còn ${diffSec} giây nữa so với hiện tại`;
+    } else if (diffSec < -60) {
+      relativeNote = `Trước hiện tại khoảng ${Math.round(Math.abs(diffSec) / 60)} phút`;
+    } else if (diffSec < 0) {
+      relativeNote = `Trước hiện tại ${Math.abs(diffSec)} giây`;
     }
 
     setQuickPickTarget({
@@ -869,6 +955,7 @@ export default function App() {
       startTime: best.startTime,
       endTime: best.endTime,
       relativeNote,
+      isBeforeCurrent,
     });
   }, [
     isToday,
@@ -1458,6 +1545,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setRelaxMounted(true);
                 setActiveSection('relax');
                 setMobileSidebarOpen(false);
               }}
@@ -1671,9 +1759,23 @@ export default function App() {
 
         {/* Main Content Viewport */}
         <main className="flex-1 px-4 sm:px-6 py-3.5 sm:py-4">
-          {activeSection === 'relax' ? (
-            <RelaxMenu onBackToApp={() => setActiveSection('schedule')} />
-          ) : (
+          {(relaxMounted || activeSection === 'relax') && (
+            <div className={activeSection === 'relax' ? 'no-print block' : 'no-print hidden'}>
+              <RelaxMenu
+                isActive={activeSection === 'relax'}
+                onBackToApp={() => setActiveSection('schedule')}
+                machines={gomokuMachineOptions}
+                currentMachineKey={activeMachineConfig.key}
+                currentMachineName={activeMachineConfig.name}
+                lockedMachineKey={lockedMachine}
+                requestedGameId={requestedRelaxGame}
+                onConsumeRequestedGame={() => setRequestedRelaxGame(null)}
+                pendingGomokuJoinRoomId={pendingGomokuJoinRoomId}
+                onConsumePendingGomokuJoin={() => setPendingGomokuJoinRoomId(null)}
+              />
+            </div>
+          )}
+          {activeSection !== 'relax' && (
           <div className="max-w-[1360px] mx-auto space-y-3.5">
             {/* ===== Radiology Department Hero Banner ===== */}
             {(() => {
@@ -2100,6 +2202,7 @@ export default function App() {
                 startTime: quickPickTarget.startTime,
                 endTime: quickPickTarget.endTime,
                 relativeNote: quickPickTarget.relativeNote,
+                isBeforeCurrent: quickPickTarget.isBeforeCurrent,
               }
             : null
         }
@@ -2185,6 +2288,20 @@ export default function App() {
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+      <GomokuIncomingInviteModal
+        invite={incomingGomokuInvite}
+        onAccept={(inv) => {
+          gomokuWsClient.clearIncomingInvite();
+          setPendingGomokuJoinRoomId(inv.roomId);
+          setRequestedRelaxGame('caro');
+          setRelaxMounted(true);
+          setActiveSection('relax');
+        }}
+        onDecline={(inv) => {
+          gomokuWsClient.declineIncomingInvite(inv.inviteId);
+        }}
+      />
     </div>
   );
 }

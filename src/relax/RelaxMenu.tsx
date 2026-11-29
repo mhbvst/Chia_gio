@@ -21,9 +21,23 @@ import {
 } from './GameStorage';
 import { formatDurationMMSS } from './pikachu/GameEngine';
 import { PikachuGame } from './pikachu/PikachuGame';
+import { GomokuGame } from './gomoku/GomokuGame';
+import { GomokuStats, loadGomokuStats } from './gomoku/GomokuStorage';
+import type { GomokuMachineOption } from './gomoku/GomokuTypes';
+
+const RELAX_ACTIVE_GAME_SESSION_KEY = 'relax_active_game_id';
 
 interface RelaxMenuProps {
   onBackToApp: () => void;
+  isActive?: boolean;
+  machines?: GomokuMachineOption[];
+  currentMachineKey?: string | null;
+  currentMachineName?: string | null;
+  lockedMachineKey?: string | null;
+  requestedGameId?: RelaxGameId | null;
+  onConsumeRequestedGame?: () => void;
+  pendingGomokuJoinRoomId?: string | null;
+  onConsumePendingGomokuJoin?: () => void;
 }
 
 function renderUpcomingArtwork(item: RelaxGameCatalogItem): React.ReactNode {
@@ -104,16 +118,54 @@ function renderUpcomingArtwork(item: RelaxGameCatalogItem): React.ReactNode {
   }
 }
 
-export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
-  const [activeGame, setActiveGame] = useState<RelaxGameId | null>(null);
+export const RelaxMenu: React.FC<RelaxMenuProps> = ({
+  onBackToApp,
+  isActive = true,
+  machines = [],
+  currentMachineKey = null,
+  currentMachineName = null,
+  lockedMachineKey = null,
+  requestedGameId = null,
+  onConsumeRequestedGame,
+  pendingGomokuJoinRoomId = null,
+  onConsumePendingGomokuJoin,
+}) => {
+  const [activeGame, setActiveGameState] = useState<RelaxGameId | null>(() => {
+    try {
+      const saved = sessionStorage.getItem(RELAX_ACTIVE_GAME_SESSION_KEY);
+      return saved === 'pikachu' || saved === 'caro' ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const setActiveGame = (next: RelaxGameId | null) => {
+    setActiveGameState(next);
+    try {
+      if (next) {
+        sessionStorage.setItem(RELAX_ACTIVE_GAME_SESSION_KEY, next);
+      } else {
+        sessionStorage.removeItem(RELAX_ACTIVE_GAME_SESSION_KEY);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  };
   const [soundEnabled, setSoundEnabled] = useState<boolean>(
     () => loadGlobalRelaxSettings().soundEnabled
   );
   const [records, setRecords] = useState<PikachuRecords>(() => loadPikachuRecords());
+  const [gomokuStats, setGomokuStats] = useState<GomokuStats>(() => loadGomokuStats());
   const [bannerImgError, setBannerImgError] = useState(false);
   const [bannerLoaded, setBannerLoaded] = useState(false);
   const [coverLoadedMap, setCoverLoadedMap] = useState<Record<string, boolean>>({});
   const bannerImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    if (requestedGameId) {
+      setActiveGame(requestedGameId);
+      onConsumeRequestedGame?.();
+    }
+  }, [requestedGameId, onConsumeRequestedGame]);
 
   useEffect(() => {
     const img = bannerImgRef.current;
@@ -130,6 +182,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
   useEffect(() => {
     if (activeGame === null) {
       setRecords(loadPikachuRecords());
+      setGomokuStats(loadGomokuStats());
     }
   }, [activeGame]);
 
@@ -147,8 +200,28 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
       <div className="max-w-[1360px] mx-auto">
         <PikachuGame
           globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
           onSyncGlobalSound={(next) => setSoundEnabled(next)}
           onExitToHub={() => setActiveGame(null)}
+        />
+      </div>
+    );
+  }
+
+  if (activeGame === 'caro') {
+    return (
+      <div className="max-w-[1360px] mx-auto">
+        <GomokuGame
+          globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
+          onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onExitToHub={() => setActiveGame(null)}
+          machines={machines}
+          currentMachineKey={currentMachineKey}
+          currentMachineName={currentMachineName}
+          lockedMachineKey={lockedMachineKey}
+          pendingJoinRoomId={pendingGomokuJoinRoomId}
+          onConsumePendingJoinRoom={onConsumePendingGomokuJoin}
         />
       </div>
     );
@@ -308,7 +381,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
             Kho trò chơi giải trí
           </h3>
           <span className="text-xs font-semibold text-[#334155] dark:text-slate-400">
-            1 trò chơi đang sẵn sàng · 7 trò chơi đang phát triển thêm
+            2 trò chơi đang sẵn sàng · 6 trò chơi đang phát triển thêm
           </span>
         </div>
 
@@ -403,6 +476,18 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({ onBackToApp }) => {
                         {records.bestTimeSec !== null
                           ? formatDurationMMSS(records.bestTimeSec)
                           : '--:--'}
+                      </span>
+                    </div>
+                  )}
+
+                  {isAvailable && game.id === 'caro' && gomokuStats.totalPlayed > 0 && (
+                    <div className="mt-3 pt-2.5 border-t border-[#E2EAF2] dark:border-slate-800 flex items-center justify-between text-[11px] font-mono font-bold tabular-nums text-[#334155] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Thắng: {gomokuStats.wins}/{gomokuStats.totalPlayed}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                        Online: {gomokuStats.onlineWins}
                       </span>
                     </div>
                   )}

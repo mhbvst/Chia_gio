@@ -1,8 +1,8 @@
 {
   "packId": "kanto-retro",
   "packName": "Pikachu Classic Retro",
-  "version": "1.4.0",
-  "tileResolution": 192,
+  "version": "2.0.0",
+  "tileResolution": 208,
   "sprites": [
     {
       "id": "pokemon_001",
@@ -221,7 +221,7 @@
       "src": "./assets/pikachu/pokemon_036.png"
     }
   ],
-  "baseResolution": 48,
+  "baseResolution": 52,
   "scaleFactor": 4,
-  "scalingAlgorithm": "outline-restored-xbr-4x"
+  "scalingAlgorithm": "lossless-decontam-xbr-4x"
 }

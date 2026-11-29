@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Crown, Flame, Gamepad2, Info, Map } from 'lucide-react';
+import { ArrowLeft, Flame, Gamepad2, Info, Layers, Shield, Swords, Zap } from 'lucide-react';
 import {
   addPikachuMatchedPairsStat,
+  AllDifficultyTracksProgress,
   clearPikachuProgress,
+  DifficultyTrackId,
+  loadAllDifficultyTracksProgress,
   loadGlobalRelaxSettings,
   loadPikachuCampaignProgress,
   loadPikachuProgress,
@@ -16,6 +19,8 @@ import {
   recordPikachuWin,
   recordSurvivalProgress,
   saveCampaignLevelResult,
+  saveDifficultyTrackCurrentLevel,
+  saveDifficultyTrackLevelResult,
   saveGlobalRelaxSettings,
   savePikachuProgress,
   savePikachuSettings,
@@ -27,8 +32,7 @@ import {
   shouldUseHiDpiSprites,
 } from './GameAssets';
 import {
-  applyBoardGravity,
-  applyLevelMovement,
+  applyTileMovement,
   BoardMatrix,
   BoardShape,
   buildBoardMask,
@@ -38,14 +42,19 @@ import {
   findConnectPath,
   findValidHintPair,
   formatDurationMMSS,
-  generateMaskedPikachuBoard,
   generatePikachuBoard,
   getGravityForLevel,
+  getNextCycleStep,
   GridPoint,
   MovementMechanic,
   PIKACHU_DIFFICULTIES,
-  shuffleRemainingTiles,
+  TileMovementDelta,
 } from './GameEngine';
+import {
+  generateSmartBoard,
+  shuffleRemainingTilesSafe,
+  validateBoardState,
+} from './BoardPipeline';
 import { GameControls } from './GameControls';
 import { GameHeader } from './GameHeader';
 import { GameResultModal } from './GameResultModal';
@@ -57,6 +66,11 @@ import {
   getChapterForLevel,
   getSurvivalStageConfig,
 } from './LevelCatalog';
+import {
+  DIFFICULTY_TRACK_LEVELS,
+  DIFFICULTY_TRACK_META,
+  getDifficultyTrackLevelById,
+} from './DifficultyTrackCatalog';
 import { LeaderboardModal } from './LeaderboardModal';
 import { LevelSelectView } from './LevelSelectView';
 import { BoardMovementCue, FloatingScoreItem, PikachuBoard } from './PikachuBoard';
@@ -65,6 +79,7 @@ type RoundStatus = 'PLAYING' | 'PAUSED' | 'VICTORY' | 'GAME_OVER';
 
 interface PikachuGameProps {
   globalSoundEnabled: boolean;
+  isSectionActive?: boolean;
   onSyncGlobalSound: (enabled: boolean) => void;
   onExitToHub: () => void;
 }
@@ -76,6 +91,7 @@ function getDefaultPortraitPreference(): boolean {
 
 export const PikachuGame: React.FC<PikachuGameProps> = ({
   globalSoundEnabled,
+  isSectionActive = true,
   onSyncGlobalSound,
   onExitToHub,
 }) => {
@@ -88,12 +104,26 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
   const [portraitBoard, setPortraitBoard] = useState<boolean>(getDefaultPortraitPreference);
   const [playerName, setPlayerName] = useState<string>(initialGlobal.playerName);
   const [records, setRecords] = useState<PikachuRecords>(() => loadPikachuRecords());
+  const [tracksProgress, setTracksProgress] = useState<AllDifficultyTracksProgress>(() =>
+    loadAllDifficultyTracksProgress()
+  );
   const [campaignProgress, setCampaignProgress] = useState<PikachuCampaignProgress>(() =>
     loadPikachuCampaignProgress()
   );
 
   // Mode & screen view state
-  const [playContext, setPlayContext] = useState<PikachuPlayContext>('campaign');
+  const initialTrackDiff: DifficultyTrackId =
+    initialSettings.difficulty === 'easy'
+      ? 'easy'
+      : initialSettings.difficulty === 'hard' || initialSettings.difficulty === 'challenge'
+      ? 'hard'
+      : 'normal';
+  const [playContext, setPlayContext] = useState<PikachuPlayContext>('track');
+  const [trackDifficulty, setTrackDifficulty] = useState<DifficultyTrackId>(initialTrackDiff);
+  const [trackLevelId, setTrackLevelId] = useState<number>(() => {
+    const tp = loadAllDifficultyTracksProgress()[initialTrackDiff];
+    return Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
+  });
   const [campaignLevelId, setCampaignLevelId] = useState<number>(() =>
     Math.min(100, loadPikachuCampaignProgress().highestUnlockedLevel)
   );
@@ -160,6 +190,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
   const noticeTimerRef = useRef<number | null>(null);
   const hintTimerRef = useRef<number | null>(null);
   const pathTimerRef = useRef<number | null>(null);
+  const moveUnlockTimerRef = useRef<number | null>(null);
   const mismatchTimerRef = useRef<number | null>(null);
   const floatTimersRef = useRef<number[]>([]);
   const floatIdRef = useRef<number>(1);
@@ -187,6 +218,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       setHdSpriteRevision((v) => v + 1);
     });
   }, [board, preferHiDpi]);
+
+  const currentTrackConfig = useMemo(
+    () => getDifficultyTrackLevelById(trackDifficulty, trackLevelId),
+    [trackDifficulty, trackLevelId]
+  );
 
   const currentCampaignConfig = useMemo(
     () => getCampaignLevelById(campaignLevelId),
@@ -220,6 +256,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
   const clearTransientTimers = useCallback(() => {
     if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
     if (pathTimerRef.current !== null) window.clearTimeout(pathTimerRef.current);
+    if (moveUnlockTimerRef.current !== null) window.clearTimeout(moveUnlockTimerRef.current);
     if (mismatchTimerRef.current !== null) window.clearTimeout(mismatchTimerRef.current);
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     for (const id of floatTimersRef.current) {
@@ -232,6 +269,76 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     return () => clearTransientTimers();
   }, [clearTransientTimers]);
 
+  // Launch a Difficulty Track Level (Easy / Normal / Hard · 30 levels each)
+  const startTrackLevel = useCallback(
+    (targetTrackId: DifficultyTrackId, targetLevelId: number) => {
+      clearTransientTimers();
+      resolvingRef.current = false;
+      const cfg = getDifficultyTrackLevelById(targetTrackId, targetLevelId);
+      const mask = buildBoardMask(cfg.boardType, cfg.rows, cfg.cols, cfg.customPattern);
+      const generated = generateSmartBoard({
+        mask,
+        distinctSprites: cfg.distinctSprites,
+        spritePackId: initialSettings.spritePackId,
+        targetDifficulty: targetTrackId,
+        movement: cfg.movement,
+        movementSequence: cfg.movementSequence,
+        rotateEveryPairs: cfg.rotateEveryPairs,
+      });
+
+      setTracksProgress(saveDifficultyTrackCurrentLevel(targetTrackId, cfg.levelId));
+      setPlayContext('track');
+      setTrackDifficulty(targetTrackId);
+      setTrackLevelId(cfg.levelId);
+      setDifficulty(targetTrackId);
+      setShowLevelSelect(false);
+      setLevel(cfg.levelId);
+      setBoard(generated);
+      setBoardMask(mask);
+      setScore(0);
+      setMoves(0);
+      setMovesLeft(cfg.moveLimit);
+      setMoveLimit(cfg.moveLimit);
+      setHintsUsed(0);
+      setHintsLeft(cfg.initialHints);
+      setShufflesUsed(0);
+      setShufflesLeft(cfg.initialShuffles);
+      setCombo(0);
+      setElapsedSec(0);
+      setRemainingSec(cfg.timeLimit);
+      setTotalTimeSec(cfg.timeLimit);
+      setInitialPairs(cfg.pairCount);
+      setMatchedPairs(0);
+      setStatus('PLAYING');
+      setFailReason(undefined);
+      setSelected(null);
+      setHintPair(null);
+      setHintPath(null);
+      setActivePath(null);
+      setMatchedFlashKeys(new Set());
+      setMismatchKeys(new Set());
+      setFloatingScores([]);
+      setMovementCue(null);
+      setWinSummary({
+        bonusPoints: 0,
+        starsEarned: 0,
+        isNewBestScore: false,
+        isNewBestTime: false,
+      });
+      lastMatchAtRef.current = 0;
+
+      if (cfg.tipText) {
+        showNotice(cfg.tipText);
+      } else {
+        setNoticeBanner(null);
+      }
+
+      clearPikachuProgress();
+      setRecords(recordPikachuRoundStart());
+    },
+    [clearTransientTimers, initialSettings.spritePackId, showNotice]
+  );
+
   // Launch a Campaign Level
   const startCampaignLevel = useCallback(
     (targetLevelId: number) => {
@@ -239,10 +346,20 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       resolvingRef.current = false;
       const cfg = getCampaignLevelById(targetLevelId);
       const mask = buildBoardMask(cfg.boardType, cfg.rows, cfg.cols, cfg.customPattern);
-      const generated = generateMaskedPikachuBoard({
+      const targetProfile =
+        cfg.difficulty === 'beginner' || cfg.difficulty === 'easy'
+          ? 'easy'
+          : cfg.difficulty === 'normal'
+          ? 'normal'
+          : 'hard';
+      const generated = generateSmartBoard({
         mask,
         distinctSprites: cfg.distinctSprites,
         spritePackId: initialSettings.spritePackId,
+        targetDifficulty: targetProfile,
+        movement: cfg.movement,
+        movementSequence: cfg.movementSequence,
+        rotateEveryPairs: cfg.rotateEveryPairs,
       });
 
       setPlayContext('campaign');
@@ -302,10 +419,13 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       resolvingRef.current = false;
       const cfg = getSurvivalStageConfig(opts.stage);
       const mask = buildBoardMask(cfg.boardType, cfg.rows, cfg.cols);
-      const generated = generateMaskedPikachuBoard({
+      const generated = generateSmartBoard({
         mask,
         distinctSprites: cfg.distinctSprites,
         spritePackId: initialSettings.spritePackId,
+        targetDifficulty: cfg.stage <= 2 ? 'normal' : 'hard',
+        movement: cfg.movement,
+        movementSequence: cfg.movementSequence,
       });
       const pairs = countRemainingTiles(generated) / 2;
       const startTime =
@@ -435,7 +555,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     [clearTransientTimers, initialSettings.spritePackId]
   );
 
-  // Initialize from saved progress or current unlocked campaign level
+  // Initialize from saved progress or current unlocked track level
   useEffect(() => {
     const saved = loadPikachuProgress();
     const hasOnlyValidSprites =
@@ -448,7 +568,17 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       const cfg = PIKACHU_DIFFICULTIES[saved.difficulty] || PIKACHU_DIFFICULTIES.normal;
 
       setPlayContext(ctx);
-      if (ctx === 'campaign' && saved.campaignLevelId) {
+      if (ctx === 'track' && saved.trackDifficulty && saved.trackLevelId) {
+        const lvlCfg = getDifficultyTrackLevelById(saved.trackDifficulty, saved.trackLevelId);
+        setTrackDifficulty(saved.trackDifficulty);
+        setTrackLevelId(lvlCfg.levelId);
+        setHintsLeft(Math.max(1, lvlCfg.initialHints - saved.hintsUsed));
+        setShufflesLeft(Math.max(1, lvlCfg.initialShuffles - saved.shufflesUsed));
+        setMoveLimit(lvlCfg.moveLimit);
+        setMovesLeft(saved.movesLeft ?? lvlCfg.moveLimit);
+        setTotalTimeSec(saved.totalTimeSec ?? lvlCfg.timeLimit);
+        setRemainingSec(lvlCfg.timeLimit !== null ? saved.remainingSec : null);
+      } else if (ctx === 'campaign' && saved.campaignLevelId) {
         const lvlCfg = getCampaignLevelById(saved.campaignLevelId);
         setCampaignLevelId(lvlCfg.levelId);
         setHintsLeft(Math.max(1, lvlCfg.initialHints - saved.hintsUsed));
@@ -490,8 +620,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       setElapsedSec(saved.elapsedSec);
       setInitialPairs(saved.initialPairs);
       setMatchedPairs(saved.matchedPairs);
-      setStatus('PLAYING');
-      showNotice('Đã khôi phục ván chơi đang tạm lưu.');
+      const wasPaused = Boolean(saved.paused);
+      setStatus(wasPaused ? 'PAUSED' : 'PLAYING');
+      if (!wasPaused) {
+        showNotice('Đã khôi phục ván chơi đang tạm lưu.');
+      }
       return;
     }
 
@@ -499,8 +632,10 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       clearPikachuProgress();
     }
 
-    const startId = Math.min(100, loadPikachuCampaignProgress().highestUnlockedLevel);
-    startCampaignLevel(startId);
+    const startTrack = initialTrackDiff;
+    const tp = loadAllDifficultyTracksProgress()[startTrack];
+    const startLvl = Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
+    startTrackLevel(startTrack, startLvl);
     // Only initialize on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -512,9 +647,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       clearPikachuProgress();
       return;
     }
-    if (matchedPairs > 0 || moves > 0 || elapsedSec > 3) {
+    if (matchedPairs > 0 || moves > 0 || elapsedSec > 3 || status === 'PAUSED') {
       savePikachuProgress({
         playContext,
+        trackDifficulty: playContext === 'track' ? trackDifficulty : undefined,
+        trackLevelId: playContext === 'track' ? trackLevelId : undefined,
         campaignLevelId: playContext === 'campaign' ? campaignLevelId : undefined,
         survivalStreak: playContext === 'survival' ? survivalStreak : undefined,
         difficulty,
@@ -535,11 +672,14 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
         totalTimeSec,
         initialPairs,
         matchedPairs,
+        paused: status === 'PAUSED',
         savedAt: new Date().toISOString(),
       });
     }
   }, [
     playContext,
+    trackDifficulty,
+    trackLevelId,
     campaignLevelId,
     survivalStreak,
     board,
@@ -561,9 +701,10 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     matchedPairs,
   ]);
 
-  // 1-second timer while playing (pauses cleanly on level select, pause, or modals)
+  // 1-second timer while playing (pauses cleanly on level select, pause, modals, or inactive section)
   useEffect(() => {
     if (
+      !isSectionActive ||
       showLevelSelect ||
       status !== 'PLAYING' ||
       settingsOpen ||
@@ -587,7 +728,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
+  }, [isSectionActive, showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -598,8 +739,9 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Escape key pauses/resumes active play
+  // Escape key pauses/resumes active play only when Relax section is visible
   useEffect(() => {
+    if (!isSectionActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (showLevelSelect || settingsOpen || leaderboardOpen || restartConfirmOpen) return;
@@ -611,33 +753,42 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
+  }, [isSectionActive, showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
 
   const classicGravityMode = useMemo(
     () => getGravityForLevel(level, difficulty, basicMode),
     [level, difficulty, basicMode]
   );
 
-  const activeBoardShape: BoardShape | undefined =
-    playContext === 'campaign'
-      ? currentCampaignConfig.boardType
-      : playContext === 'survival'
-      ? currentSurvivalConfig.boardType
-      : undefined;
+  const activeStagedLevelConfig =
+    playContext === 'track'
+      ? currentTrackConfig
+      : playContext === 'campaign'
+      ? currentCampaignConfig
+      : null;
 
-  const activeMovement: MovementMechanic =
-    playContext === 'campaign'
-      ? currentCampaignConfig.movement
-      : playContext === 'survival'
-      ? currentSurvivalConfig.movement
-      : 'static';
+  const activeBoardShape: BoardShape | undefined = activeStagedLevelConfig
+    ? activeStagedLevelConfig.boardType
+    : playContext === 'survival'
+    ? currentSurvivalConfig.boardType
+    : undefined;
 
-  const activeMovementSequence: MovementMechanic[] | undefined =
-    playContext === 'campaign'
-      ? currentCampaignConfig.movementSequence
-      : playContext === 'survival'
-      ? currentSurvivalConfig.movementSequence
-      : undefined;
+  const activeMovement: MovementMechanic = activeStagedLevelConfig
+    ? activeStagedLevelConfig.movement
+    : playContext === 'survival'
+    ? currentSurvivalConfig.movement
+    : 'static';
+
+  const activeMovementSequence: MovementMechanic[] | undefined = activeStagedLevelConfig
+    ? activeStagedLevelConfig.movementSequence
+    : playContext === 'survival'
+    ? currentSurvivalConfig.movementSequence
+    : undefined;
+
+  const nextCycleStep = useMemo(
+    () => getNextCycleStep(activeMovement, activeMovementSequence, matchedPairs),
+    [activeMovement, activeMovementSequence, matchedPairs]
+  );
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
@@ -662,7 +813,15 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
         showNotice('Bạn đã hết lượt đổi vị trí trong bàn này.');
         return;
       }
-      setBoard((prev) => shuffleRemainingTiles(prev));
+      setBoard((prev) =>
+        shuffleRemainingTilesSafe({
+          board: prev,
+          mask: boardMask,
+          movement: activeMovement,
+          movementSequence: activeMovementSequence,
+          rotateEveryPairs: activeStagedLevelConfig?.rotateEveryPairs,
+        })
+      );
       setSelected(null);
       setHintPair(null);
       setHintPath(null);
@@ -678,7 +837,16 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       }
       soundManager.playShuffle();
     },
-    [status, shufflesLeft, showNotice, basicMode]
+    [
+      status,
+      shufflesLeft,
+      showNotice,
+      basicMode,
+      boardMask,
+      activeMovement,
+      activeMovementSequence,
+      activeStagedLevelConfig,
+    ]
   );
 
   const handleHint = () => {
@@ -698,11 +866,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     setHintsUsed((c) => c + 1);
 
     if (
-      playContext === 'campaign' &&
-      currentCampaignConfig.hintTimePenaltySec &&
+      activeStagedLevelConfig &&
+      activeStagedLevelConfig.hintTimePenaltySec &&
       remainingSec !== null
     ) {
-      const penalty = currentCampaignConfig.hintTimePenaltySec;
+      const penalty = activeStagedLevelConfig.hintTimePenaltySec;
       setRemainingSec((prev) => (prev !== null ? Math.max(1, prev - penalty) : null));
       showNotice(`Đã bật gợi ý (-${penalty} giây).`);
     }
@@ -778,9 +946,9 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       soundManager.playMismatch();
 
       if (
-        playContext === 'campaign' &&
-        currentCampaignConfig.mode === 'moveLimit' &&
-        currentCampaignConfig.mismatchCostsMove &&
+        activeStagedLevelConfig &&
+        activeStagedLevelConfig.mode === 'moveLimit' &&
+        activeStagedLevelConfig.mismatchCostsMove &&
         movesLeft !== null
       ) {
         const nextRemainingMoves = Math.max(0, movesLeft - 1);
@@ -813,12 +981,17 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       difficulty,
       basicMode: playContext === 'classic' ? basicMode : false,
     });
-    const earned =
-      playContext === 'campaign'
-        ? Math.round((earnedBase / PIKACHU_DIFFICULTIES[difficulty].scoreMultiplier) * currentCampaignConfig.scoreMultiplier)
-        : playContext === 'survival'
-        ? Math.round((earnedBase / PIKACHU_DIFFICULTIES[difficulty].scoreMultiplier) * currentSurvivalConfig.scoreMultiplier)
-        : earnedBase;
+    const earned = activeStagedLevelConfig
+      ? Math.round(
+          (earnedBase / PIKACHU_DIFFICULTIES[difficulty].scoreMultiplier) *
+            activeStagedLevelConfig.scoreMultiplier
+        )
+      : playContext === 'survival'
+      ? Math.round(
+          (earnedBase / PIKACHU_DIFFICULTIES[difficulty].scoreMultiplier) *
+            currentSurvivalConfig.scoreMultiplier
+        )
+      : earnedBase;
 
     const nextScore = score + earned;
     const nextMoves = moves + 1;
@@ -839,17 +1012,22 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     setActivePath(path);
     setMatchedFlashKeys(new Set([`${first.r}:${first.c}`, `${pt.r}:${pt.c}`]));
 
-    // Timed match bonus (+seconds)
-    if (
-      playContext === 'campaign' &&
-      currentCampaignConfig.timeBonusPerMatchSec &&
-      remainingSec !== null &&
-      totalTimeSec !== null
-    ) {
-      const addSec = currentCampaignConfig.timeBonusPerMatchSec;
-      setRemainingSec((prev) =>
-        prev !== null ? Math.min(totalTimeSec, prev + addSec) : null
-      );
+    // Timed match bonus (+seconds) & combo streak time bonus (combo >= 3)
+    if (activeStagedLevelConfig && remainingSec !== null && totalTimeSec !== null) {
+      const matchAdd = activeStagedLevelConfig.timeBonusPerMatchSec ?? 0;
+      const comboAdd =
+        nextCombo >= 3 && activeStagedLevelConfig.comboTimeBonusSec
+          ? activeStagedLevelConfig.comboTimeBonusSec
+          : 0;
+      const totalAddSec = matchAdd + comboAdd;
+      if (totalAddSec > 0) {
+        setRemainingSec((prev) =>
+          prev !== null ? Math.min(totalTimeSec, prev + totalAddSec) : null
+        );
+        if (comboAdd > 0 && nextCombo === 3) {
+          showNotice(`Chuỗi Combo ×${nextCombo}: thưởng +${comboAdd} giây!`);
+        }
+      }
     }
 
     if (!basicMode) {
@@ -879,33 +1057,61 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       let nextMask = boardMask;
       let cueMechanic: MovementMechanic = 'static';
       let didRotate = false;
+      let moveDeltas: Record<string, TileMovementDelta> = {};
+      let maxMoveDist = 0;
 
       if (playContext === 'classic') {
-        nextBoard = applyBoardGravity(cleared, classicGravityMode);
+        const classicStep: MovementMechanic =
+          classicGravityMode === 'down'
+            ? 'fall'
+            : classicGravityMode === 'up'
+            ? 'rise'
+            : classicGravityMode === 'left'
+            ? 'shiftLeft'
+            : classicGravityMode === 'right'
+            ? 'shiftRight'
+            : 'static';
+        const moved = applyTileMovement({
+          board: cleared,
+          movement: classicStep,
+          matchedPairsTotal: nextMatched,
+        });
+        nextBoard = moved.board;
+        cueMechanic = moved.appliedMovement;
+        moveDeltas = moved.moveDeltas;
+        maxMoveDist = moved.maxMoveDist;
       } else {
-        const moved = applyLevelMovement({
+        const moved = applyTileMovement({
           board: cleared,
           mask: boardMask,
           movement: activeMovement,
           movementSequence: activeMovementSequence,
           matchedPairsTotal: nextMatched,
-          rotateEveryPairs:
-            playContext === 'campaign'
-              ? currentCampaignConfig.rotateEveryPairs ?? 5
-              : 5,
+          rotateEveryPairs: activeStagedLevelConfig?.rotateEveryPairs ?? 5,
         });
         nextBoard = moved.board;
         nextMask = moved.mask;
         cueMechanic = moved.appliedMovement;
         didRotate = moved.rotated;
+        moveDeltas = moved.moveDeltas;
+        maxMoveDist = moved.maxMoveDist;
+      }
+
+      // Verify board invariants strictly after movement
+      const postCheck = validateBoardState(nextBoard, nextMask);
+      if (!postCheck.valid) {
+        nextBoard = cleared;
+        nextMask = boardMask;
+        moveDeltas = {};
+        maxMoveDist = 0;
       }
 
       const remCount = countRemainingTiles(nextBoard);
       setActivePath(null);
       setMatchedFlashKeys(new Set());
-      resolvingRef.current = false;
 
       if (remCount === 0) {
+        resolvingRef.current = false;
         // Level Won!
         const bonusPoints = calculateWinBonus({
           difficulty,
@@ -923,7 +1129,43 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
         soundManager.playWin();
         clearPikachuProgress();
 
-        if (playContext === 'campaign') {
+        if (playContext === 'track') {
+          const trackCfg = currentTrackConfig;
+          const starsEarned = evaluateCampaignStars(trackCfg, {
+            score: finalScore,
+            elapsedSec,
+            moves: nextMoves,
+            hintsUsed,
+          });
+          const savedRes = saveDifficultyTrackLevelResult({
+            trackId: trackDifficulty,
+            levelId: trackCfg.levelId,
+            stars: starsEarned,
+            score: finalScore,
+            timeSec: elapsedSec,
+            moves: nextMoves,
+            maxLevels: DIFFICULTY_TRACK_LEVELS[trackDifficulty].length,
+          });
+          setTracksProgress(savedRes.allTracks);
+          const winRes = recordPikachuWin({
+            playerName,
+            difficulty: trackDifficulty,
+            basicMode: false,
+            level: trackCfg.levelId,
+            score: finalScore,
+            timeSec: elapsedSec,
+            moves: nextMoves,
+            hintsUsed,
+            shufflesUsed,
+          });
+          setRecords(winRes.records);
+          setWinSummary({
+            bonusPoints,
+            starsEarned,
+            isNewBestScore: savedRes.isNewBestScore,
+            isNewBestTime: savedRes.isNewBestTime,
+          });
+        } else if (playContext === 'campaign') {
           const starsEarned = evaluateCampaignStars(currentCampaignConfig, {
             score: finalScore,
             elapsedSec,
@@ -1005,11 +1247,12 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
 
       // Check moveLimit exhaustion ONLY after confirming board is not yet cleared
       if (
-        playContext === 'campaign' &&
-        currentCampaignConfig.mode === 'moveLimit' &&
+        activeStagedLevelConfig &&
+        activeStagedLevelConfig.mode === 'moveLimit' &&
         nextMovesLeft !== null &&
         nextMovesLeft <= 0
       ) {
+        resolvingRef.current = false;
         setBoard(nextBoard);
         if (nextMask !== boardMask) setBoardMask(nextMask);
         setFailReason('Bạn đã sử dụng hết lượt di chuyển cho phép ở màn này.');
@@ -1019,34 +1262,63 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
         return;
       }
 
-      // Deadlock safety check -> safe reshuffle preserving mask
+      const slideDurationMs = didRotate
+        ? 260
+        : maxMoveDist > 0
+        ? Math.min(320, 165 + maxMoveDist * 26)
+        : 0;
+
+      // Deadlock safety check -> safe reshuffle preserving mask & pair invariants
       if (!findValidHintPair(nextBoard)) {
-        nextBoard = shuffleRemainingTiles(nextBoard);
+        resolvingRef.current = false;
+        nextBoard = shuffleRemainingTilesSafe({
+          board: nextBoard,
+          mask: nextMask,
+          movement: activeMovement,
+          movementSequence: activeMovementSequence,
+          rotateEveryPairs: activeStagedLevelConfig?.rotateEveryPairs,
+        });
         if (!basicMode) {
           setShuffleAnimKey((k) => k + 1);
         }
         showNotice('Không còn nước đi hợp lệ — hệ thống đã tự động xáo trộn.');
         soundManager.playShuffle();
-      } else if (!basicMode && (cueMechanic !== 'static' || didRotate)) {
+      } else if (!basicMode && (didRotate || maxMoveDist > 0 || cueMechanic !== 'static')) {
         setMovementCue({
           key: moveCueIdRef.current++,
           mechanic: cueMechanic,
           rotated: didRotate,
+          moveDeltas: maxMoveDist > 0 ? moveDeltas : undefined,
+          durationMs: slideDurationMs || 220,
         });
         if (didRotate) {
           showNotice('Bàn chơi vừa xoay 90°!');
         }
+        if (slideDurationMs > 0) {
+          if (moveUnlockTimerRef.current !== null) {
+            window.clearTimeout(moveUnlockTimerRef.current);
+          }
+          moveUnlockTimerRef.current = window.setTimeout(() => {
+            resolvingRef.current = false;
+          }, Math.max(90, slideDurationMs - 40));
+        } else {
+          resolvingRef.current = false;
+        }
+      } else {
+        resolvingRef.current = false;
       }
 
       setBoard(nextBoard);
       if (nextMask !== boardMask) {
         setBoardMask(nextMask);
       }
-    }, 210);
+    }, 205);
   };
 
   const restartCurrentContext = useCallback(() => {
-    if (playContext === 'campaign') {
+    if (playContext === 'track') {
+      startTrackLevel(trackDifficulty, trackLevelId);
+    } else if (playContext === 'campaign') {
       startCampaignLevel(campaignLevelId);
     } else if (playContext === 'survival') {
       startSurvivalStage({ stage: 1 });
@@ -1060,10 +1332,13 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     }
   }, [
     playContext,
+    trackDifficulty,
+    trackLevelId,
     campaignLevelId,
     difficulty,
     basicMode,
     portraitBoard,
+    startTrackLevel,
     startCampaignLevel,
     startSurvivalStage,
     startClassicRound,
@@ -1086,25 +1361,31 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     }
   };
 
+  const trackBestScore =
+    tracksProgress[trackDifficulty]?.levels[trackLevelId]?.bestScore ??
+    tracksProgress[trackDifficulty]?.bestScore ??
+    records.bestScore;
   const campaignBestScore =
     campaignProgress.levels[campaignLevelId]?.bestScore ?? records.bestScore;
   const headerBestScore =
-    playContext === 'campaign'
+    playContext === 'track'
+      ? Math.max(trackBestScore, score)
+      : playContext === 'campaign'
       ? Math.max(campaignBestScore, score)
       : playContext === 'survival'
       ? Math.max(records.bestSurvivalScore, score)
       : records.bestScore;
 
   const threeStarDesc = useMemo(() => {
-    if (playContext !== 'campaign') return undefined;
-    const t = currentCampaignConfig.starThresholds.threeStars;
+    if (!activeStagedLevelConfig) return undefined;
+    const t = activeStagedLevelConfig.starThresholds.threeStars;
     const parts: string[] = [];
     if (t.maxTimeSec !== undefined) parts.push(`≤ ${formatDurationMMSS(t.maxTimeSec)}`);
     if (t.maxMoves !== undefined) parts.push(`≤ ${t.maxMoves} lượt`);
     parts.push(`≥ ${t.minScore.toLocaleString('vi-VN')}đ`);
     parts.push(`≤ ${t.maxHints} gợi ý`);
     return parts.join(' · ');
-  }, [playContext, currentCampaignConfig]);
+  }, [activeStagedLevelConfig]);
 
   return (
     <div
@@ -1127,8 +1408,33 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
           <span>Menu Thư giãn</span>
         </button>
 
-        {/* Quick Mode Switcher */}
+        {/* Quick Mode & Difficulty Switcher */}
         <div className="flex flex-wrap items-center gap-1.5">
+          {(['easy', 'normal', 'hard'] as DifficultyTrackId[]).map((tid) => {
+            const meta = DIFFICULTY_TRACK_META[tid];
+            const isActive = !showLevelSelect && playContext === 'track' && trackDifficulty === tid;
+            const Icon = tid === 'easy' ? Shield : tid === 'normal' ? Zap : Swords;
+            return (
+              <button
+                key={tid}
+                type="button"
+                onClick={() => {
+                  const tp = tracksProgress[tid];
+                  const nextId = Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
+                  startTrackLevel(tid, nextId);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold rounded-lg border transition-colors cursor-pointer ${
+                  isActive
+                    ? meta.badgeClass
+                    : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{meta.shortLabel}</span>
+              </button>
+            );
+          })}
+
           <button
             type="button"
             onClick={() => setShowLevelSelect((v) => !v)}
@@ -1138,8 +1444,8 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
                 : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
             }`}
           >
-            {showLevelSelect ? <Crown className="w-3.5 h-3.5" /> : <Map className="w-3.5 h-3.5" />}
-            <span>{showLevelSelect ? 'Đang xem 100 Màn' : 'Bản đồ 100 Màn'}</span>
+            <Layers className="w-3.5 h-3.5" />
+            <span>{showLevelSelect ? 'Đang chọn màn' : 'Chọn màn'}</span>
           </button>
 
           <button
@@ -1179,9 +1485,14 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
 
       {showLevelSelect ? (
         <LevelSelectView
+          activePlayContext={playContext}
+          activeTrackDifficulty={trackDifficulty}
+          activeTrackLevelId={trackLevelId}
+          tracksProgress={tracksProgress}
           campaignProgress={campaignProgress}
           records={records}
           activeLevelId={campaignLevelId}
+          onSelectTrackLevel={(tid, lvlId) => startTrackLevel(tid, lvlId)}
           onSelectLevel={(id) => startCampaignLevel(id)}
           onStartSurvival={() => startSurvivalStage({ stage: 1 })}
           onStartClassicFreePlay={() =>
@@ -1199,13 +1510,15 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
           {/* HUD Metrics & Progress Bar */}
           <GameHeader
             playContext={playContext}
+            trackDifficulty={trackDifficulty}
             level={level}
-            levelName={playContext === 'campaign' ? currentCampaignConfig.name : undefined}
+            levelName={activeStagedLevelConfig?.name}
             chapterTitle={playContext === 'campaign' ? currentChapter.title : undefined}
-            campaignMode={playContext === 'campaign' ? currentCampaignConfig.mode : undefined}
+            campaignMode={activeStagedLevelConfig?.mode}
             boardShape={activeBoardShape}
             movement={activeMovement}
             movementSequence={activeMovementSequence}
+            nextCycleStep={nextCycleStep}
             survivalStreak={survivalStreak}
             shufflesLeft={shufflesLeft}
             score={score}
@@ -1347,8 +1660,9 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
         <GameResultModal
           status={status}
           playContext={playContext}
+          trackDifficulty={trackDifficulty}
           level={level}
-          levelName={playContext === 'campaign' ? currentCampaignConfig.name : undefined}
+          levelName={activeStagedLevelConfig?.name}
           starsEarned={winSummary.starsEarned}
           starThreeTargetDesc={threeStarDesc}
           score={score}
@@ -1361,13 +1675,23 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
           isNewBestTime={winSummary.isNewBestTime}
           failReason={failReason}
           hasNextLevel={
-            playContext === 'campaign'
+            playContext === 'track'
+              ? trackLevelId < DIFFICULTY_TRACK_LEVELS[trackDifficulty].length
+              : playContext === 'campaign'
               ? campaignLevelId < CAMPAIGN_LEVELS.length
               : true
           }
           basicMode={basicMode}
           onNextLevel={() => {
-            if (playContext === 'campaign') {
+            if (playContext === 'track') {
+              startTrackLevel(
+                trackDifficulty,
+                Math.min(
+                  DIFFICULTY_TRACK_LEVELS[trackDifficulty].length,
+                  trackLevelId + 1
+                )
+              );
+            } else if (playContext === 'campaign') {
               startCampaignLevel(Math.min(CAMPAIGN_LEVELS.length, campaignLevelId + 1));
             } else if (playContext === 'survival') {
               startSurvivalStage({

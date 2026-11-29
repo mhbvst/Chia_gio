@@ -45,6 +45,7 @@ export interface CampaignLevelConfig {
   initialHints: number;
   initialShuffles: number;
   hintTimePenaltySec?: number;
+  comboTimeBonusSec?: number;
   pairCount: number;
   scoreMultiplier: number;
   tipText?: string;
@@ -170,7 +171,7 @@ export const CAMPAIGN_CHAPTERS: CampaignChapter[] = [
 ];
 
 // Reusable verified custom mask matrices (guaranteed even active cell counts)
-const CUSTOM_BUTTERFLY_8x12 = [
+export const CUSTOM_BUTTERFLY_8x12 = [
   '###......###',
   '####....####',
   '#####..#####',
@@ -181,7 +182,7 @@ const CUSTOM_BUTTERFLY_8x12 = [
   '###......###',
 ];
 
-const CUSTOM_TWIN_TOWERS_8x14 = [
+export const CUSTOM_TWIN_TOWERS_8x14 = [
   '#####....#####',
   '#####....#####',
   '#####.##.#####',
@@ -192,7 +193,7 @@ const CUSTOM_TWIN_TOWERS_8x14 = [
   '#####....#####',
 ];
 
-const CUSTOM_CROWN_9x14 = [
+export const CUSTOM_CROWN_9x14 = [
   '##....##....##',
   '###..####..###',
   '##############',
@@ -204,7 +205,7 @@ const CUSTOM_CROWN_9x14 = [
   '##############',
 ];
 
-const CUSTOM_POKEBALL_10x12 = [
+export const CUSTOM_POKEBALL_10x12 = [
   '...######...',
   '.##########.',
   '############',
@@ -217,7 +218,7 @@ const CUSTOM_POKEBALL_10x12 = [
   '...######...',
 ];
 
-interface RawLevelSpec {
+export interface RawLevelSpec {
   name: string;
   subtitle: string;
   chapter: number;
@@ -233,6 +234,7 @@ interface RawLevelSpec {
   rotateEveryPairs?: number;
   timeSecPerPair?: number; // used to compute tailored timeLimit for timed levels
   timeBonusPerMatchSec?: number;
+  comboTimeBonusSec?: number;
   moveAllowanceFactor?: number; // extra moves beyond minimum pairCount for moveLimit levels
   mismatchCostsMove?: boolean;
   initialHints?: number;
@@ -1663,7 +1665,7 @@ const TIER_MULTIPLIER: Record<LevelDifficultyTier, number> = {
   master: 2.3,
 };
 
-function buildCampaignLevel(spec: RawLevelSpec, index: number): CampaignLevelConfig {
+export function buildCampaignLevel(spec: RawLevelSpec, index: number): CampaignLevelConfig {
   const levelId = index + 1;
   const mask = buildBoardMask(spec.boardType, spec.rows, spec.cols, spec.customPattern);
   const activeCells = countMaskCells(mask);
@@ -1734,6 +1736,7 @@ function buildCampaignLevel(spec: RawLevelSpec, index: number): CampaignLevelCon
     rotateEveryPairs: spec.rotateEveryPairs,
     timeLimit,
     timeBonusPerMatchSec: spec.timeBonusPerMatchSec ?? 0,
+    comboTimeBonusSec: spec.comboTimeBonusSec ?? 0,
     moveLimit,
     mismatchCostsMove: spec.mismatchCostsMove ?? false,
     initialHints: spec.initialHints ?? defaultHints,
@@ -1830,6 +1833,45 @@ export function getBoardShapeLabel(shape: BoardShape): string {
   }
 }
 
+export function getMovementShortTag(movement: MovementMechanic): string {
+  switch (movement) {
+    case 'static':
+      return 'Tĩnh';
+    case 'fall':
+      return 'Rơi ↓';
+    case 'rise':
+      return 'Đẩy ↑';
+    case 'shiftLeft':
+      return 'Trái ←';
+    case 'shiftRight':
+      return 'Phải →';
+    case 'centerCollapseH':
+      return 'Tâm ↔';
+    case 'centerCollapseV':
+      return 'Tâm ↕';
+    case 'centerCollapse4':
+      return 'Tâm 4 hướng';
+    case 'outwardH':
+      return 'Tỏa ↔';
+    case 'outwardV':
+      return 'Tỏa ↕';
+    case 'outward':
+      return 'Tỏa 4 hướng';
+    case 'rowAlternate':
+      return 'Hàng chẵn/lẻ';
+    case 'colAlternate':
+      return 'Cột chẵn/lẻ';
+    case 'rowColDynamic':
+      return 'Hàng & Cột';
+    case 'rotate90':
+      return 'Xoay 90°';
+    case 'multi':
+      return 'Kết hợp';
+    case 'cycle':
+      return 'Chu kỳ';
+  }
+}
+
 export function getMovementLabel(
   movement: MovementMechanic,
   sequence?: MovementMechanic[]
@@ -1851,8 +1893,18 @@ export function getMovementLabel(
       return 'Dồn tâm dọc';
     case 'centerCollapse4':
       return 'Dồn 4 phía vào tâm';
+    case 'outwardH':
+      return 'Tỏa ngang ra 2 biên';
+    case 'outwardV':
+      return 'Tỏa dọc lên xuống';
     case 'outward':
       return 'Dịch tỏa ra ngoài';
+    case 'rowAlternate':
+      return 'Hàng dịch ngược chiều';
+    case 'colAlternate':
+      return 'Cột rơi/đẩy xen kẽ';
+    case 'rowColDynamic':
+      return 'Hàng & cột xen kẽ';
     case 'rotate90':
       return 'Xoay bàn 90°';
     case 'multi':
@@ -1860,6 +1912,11 @@ export function getMovementLabel(
         return sequence.map((s) => getMovementLabel(s)).join(' + ');
       }
       return 'Đa hướng';
+    case 'cycle':
+      if (sequence && sequence.length > 0) {
+        return `Chu kỳ: ${sequence.map((s) => getMovementShortTag(s)).join(' → ')}`;
+      }
+      return 'Chu kỳ đổi hướng';
   }
 }
 

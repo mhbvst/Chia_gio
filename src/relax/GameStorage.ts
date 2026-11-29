@@ -59,10 +59,27 @@ export interface PikachuCampaignProgress {
   levels: Record<number, CampaignLevelRecord>;
 }
 
-export type PikachuPlayContext = 'classic' | 'campaign' | 'survival';
+export type DifficultyTrackId = 'easy' | 'normal' | 'hard';
+
+export interface DifficultyTrackProgress extends PikachuCampaignProgress {
+  trackId: DifficultyTrackId;
+  currentLevelId: number;
+  bestScore: number;
+  bestTimeSec: number | null;
+  totalWins: number;
+}
+
+export type AllDifficultyTracksProgress = Record<
+  DifficultyTrackId,
+  DifficultyTrackProgress
+>;
+
+export type PikachuPlayContext = 'track' | 'classic' | 'campaign' | 'survival';
 
 export interface PikachuSavedProgress {
   playContext?: PikachuPlayContext;
+  trackDifficulty?: DifficultyTrackId;
+  trackLevelId?: number;
   campaignLevelId?: number;
   survivalStreak?: number;
   difficulty: PikachuDifficulty;
@@ -83,6 +100,7 @@ export interface PikachuSavedProgress {
   totalTimeSec?: number | null;
   initialPairs: number;
   matchedPairs: number;
+  paused?: boolean;
   savedAt: string;
 }
 
@@ -91,6 +109,7 @@ const PIKACHU_SETTINGS_KEY = 'relax_games_pikachu_settings';
 const PIKACHU_RECORDS_KEY = 'relax_games_pikachu_records';
 const PIKACHU_PROGRESS_KEY = 'relax_games_pikachu_progress';
 const PIKACHU_CAMPAIGN_KEY = 'relax_games_pikachu_campaign';
+const PIKACHU_TRACKS_KEY = 'relax_games_pikachu_tracks_v1';
 
 export const DEFAULT_GLOBAL_SETTINGS: RelaxGlobalSettings = {
   soundEnabled: true,
@@ -463,4 +482,183 @@ export function saveCampaignLevelResult(params: {
   };
   safeWriteJson(PIKACHU_CAMPAIGN_KEY, nextProgress);
   return { progress: nextProgress, isNewBestScore, isNewBestTime };
+}
+
+function createEmptyTrackProgress(trackId: DifficultyTrackId): DifficultyTrackProgress {
+  return {
+    trackId,
+    highestUnlockedLevel: 1,
+    currentLevelId: 1,
+    totalStars: 0,
+    bestScore: 0,
+    bestTimeSec: null,
+    totalWins: 0,
+    levels: {},
+  };
+}
+
+function normalizeTrackProgress(
+  trackId: DifficultyTrackId,
+  rawTrack: Partial<DifficultyTrackProgress> | undefined
+): DifficultyTrackProgress {
+  if (!rawTrack || typeof rawTrack !== 'object') {
+    return createEmptyTrackProgress(trackId);
+  }
+  const cleanLevels: Record<number, CampaignLevelRecord> = {};
+  let starsSum = 0;
+  let bestScore = typeof rawTrack.bestScore === 'number' && rawTrack.bestScore >= 0 ? rawTrack.bestScore : 0;
+  let bestTimeSec: number | null =
+    typeof rawTrack.bestTimeSec === 'number' && rawTrack.bestTimeSec >= 0 ? rawTrack.bestTimeSec : null;
+
+  if (rawTrack.levels && typeof rawTrack.levels === 'object') {
+    for (const [k, raw] of Object.entries(rawTrack.levels)) {
+      const id = Number(k);
+      if (!Number.isInteger(id) || id < 1 || !raw || typeof raw !== 'object') continue;
+      const stars: 0 | 1 | 2 | 3 =
+        raw.stars === 3 ? 3 : raw.stars === 2 ? 2 : raw.stars === 1 ? 1 : 0;
+      starsSum += stars;
+      const lvlScore = typeof raw.bestScore === 'number' && raw.bestScore >= 0 ? raw.bestScore : 0;
+      const lvlTime =
+        typeof raw.bestTimeSec === 'number' && raw.bestTimeSec >= 0 ? raw.bestTimeSec : null;
+      bestScore = Math.max(bestScore, lvlScore);
+      if (lvlTime !== null) {
+        bestTimeSec = bestTimeSec === null ? lvlTime : Math.min(bestTimeSec, lvlTime);
+      }
+      cleanLevels[id] = {
+        levelId: id,
+        completed: Boolean(raw.completed),
+        stars,
+        bestScore: lvlScore,
+        bestTimeSec: lvlTime,
+        bestMoves: typeof raw.bestMoves === 'number' && raw.bestMoves >= 0 ? raw.bestMoves : null,
+        lastPlayedAt:
+          typeof raw.lastPlayedAt === 'string' ? raw.lastPlayedAt : new Date().toISOString(),
+      };
+    }
+  }
+
+  const highestUnlockedLevel =
+    typeof rawTrack.highestUnlockedLevel === 'number' && rawTrack.highestUnlockedLevel >= 1
+      ? Math.floor(rawTrack.highestUnlockedLevel)
+      : 1;
+  const currentLevelId =
+    typeof rawTrack.currentLevelId === 'number' && rawTrack.currentLevelId >= 1
+      ? Math.min(highestUnlockedLevel, Math.floor(rawTrack.currentLevelId))
+      : highestUnlockedLevel;
+
+  return {
+    trackId,
+    highestUnlockedLevel,
+    currentLevelId,
+    totalStars: starsSum,
+    bestScore,
+    bestTimeSec,
+    totalWins:
+      typeof rawTrack.totalWins === 'number' && rawTrack.totalWins >= 0
+        ? Math.floor(rawTrack.totalWins)
+        : Object.values(cleanLevels).filter((l) => l.completed).length,
+    levels: cleanLevels,
+  };
+}
+
+export function loadAllDifficultyTracksProgress(): AllDifficultyTracksProgress {
+  const parsed = safeReadJson<Partial<Record<DifficultyTrackId, Partial<DifficultyTrackProgress>>>>(
+    PIKACHU_TRACKS_KEY
+  );
+  return {
+    easy: normalizeTrackProgress('easy', parsed?.easy),
+    normal: normalizeTrackProgress('normal', parsed?.normal),
+    hard: normalizeTrackProgress('hard', parsed?.hard),
+  };
+}
+
+export function saveDifficultyTrackCurrentLevel(
+  trackId: DifficultyTrackId,
+  levelId: number
+): AllDifficultyTracksProgress {
+  const all = loadAllDifficultyTracksProgress();
+  const track = all[trackId];
+  const nextAll: AllDifficultyTracksProgress = {
+    ...all,
+    [trackId]: {
+      ...track,
+      currentLevelId: Math.max(1, Math.min(track.highestUnlockedLevel, levelId)),
+    },
+  };
+  safeWriteJson(PIKACHU_TRACKS_KEY, nextAll);
+  return nextAll;
+}
+
+export function saveDifficultyTrackLevelResult(params: {
+  trackId: DifficultyTrackId;
+  levelId: number;
+  stars: 1 | 2 | 3;
+  score: number;
+  timeSec: number;
+  moves: number;
+  maxLevels: number;
+}): {
+  allTracks: AllDifficultyTracksProgress;
+  isNewBestScore: boolean;
+  isNewBestTime: boolean;
+} {
+  const all = loadAllDifficultyTracksProgress();
+  const current = all[params.trackId];
+  const prev = current.levels[params.levelId];
+  const isNewBestScore = !prev || params.score > prev.bestScore;
+  const isNewBestTime =
+    !prev || prev.bestTimeSec === null || params.timeSec < prev.bestTimeSec;
+
+  const updatedRecord: CampaignLevelRecord = {
+    levelId: params.levelId,
+    completed: true,
+    stars: Math.max(prev?.stars ?? 0, params.stars) as 1 | 2 | 3,
+    bestScore: Math.max(prev?.bestScore ?? 0, params.score),
+    bestTimeSec:
+      prev?.bestTimeSec !== null && prev?.bestTimeSec !== undefined
+        ? Math.min(prev.bestTimeSec, params.timeSec)
+        : params.timeSec,
+    bestMoves:
+      prev?.bestMoves !== null && prev?.bestMoves !== undefined
+        ? Math.min(prev.bestMoves, params.moves)
+        : params.moves,
+    lastPlayedAt: new Date().toISOString(),
+  };
+
+  const nextLevels: Record<number, CampaignLevelRecord> = {
+    ...current.levels,
+    [params.levelId]: updatedRecord,
+  };
+
+  let totalStars = 0;
+  for (const rec of Object.values(nextLevels)) {
+    totalStars += rec.stars;
+  }
+
+  const nextUnlocked = Math.min(
+    params.maxLevels,
+    Math.max(current.highestUnlockedLevel, params.levelId + 1)
+  );
+  const nextCurrent = Math.min(params.maxLevels, params.levelId + 1);
+
+  const updatedTrack: DifficultyTrackProgress = {
+    ...current,
+    highestUnlockedLevel: nextUnlocked,
+    currentLevelId: Math.min(nextUnlocked, nextCurrent),
+    totalStars,
+    bestScore: Math.max(current.bestScore, params.score),
+    bestTimeSec:
+      current.bestTimeSec === null
+        ? params.timeSec
+        : Math.min(current.bestTimeSec, params.timeSec),
+    totalWins: current.totalWins + 1,
+    levels: nextLevels,
+  };
+
+  const nextAll: AllDifficultyTracksProgress = {
+    ...all,
+    [params.trackId]: updatedTrack,
+  };
+  safeWriteJson(PIKACHU_TRACKS_KEY, nextAll);
+  return { allTracks: nextAll, isNewBestScore, isNewBestTime };
 }

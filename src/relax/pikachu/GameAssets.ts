@@ -150,9 +150,9 @@ export function shouldUseHiDpiSprites(): boolean {
 }
 
 /**
- * Lazily preloads 288x288 WebP variants ONLY for sprite IDs needed on the
+ * Lazily preloads 312x312 WebP variants ONLY for sprite IDs needed on the
  * active board and ONLY on ultra-high-DPR (>2x) displays. Standard displays keep the
- * inline 192x192 PNG assets with zero extra network requests.
+ * inline 208x208 PNG assets with zero extra network requests.
  */
 export function preloadHiDpiSpritesForIds(
   spriteIds: readonly string[],

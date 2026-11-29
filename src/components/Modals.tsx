@@ -134,6 +134,7 @@ interface QuickPickConfirmModalProps {
     startTime: string;
     endTime: string;
     relativeNote: string;
+    isBeforeCurrent?: boolean;
   } | null;
   onCancel: () => void;
   onConfirm: () => void;
@@ -156,7 +157,7 @@ export const QuickPickConfirmModal: React.FC<QuickPickConfirmModalProps> = ({
     <ModalShell
       open={Boolean(target)}
       title="Xác nhận chọn nhanh ca chụp"
-      subtitle="Giờ bắt đầu trống gần nhất với thời gian hiện tại (Phím tắt T)"
+      subtitle="Ưu tiên khoảng trống ngay trước giờ hiện tại, giờ hiện tại hoặc tăng dần tiếp theo (Phím tắt T)"
       onClose={onCancel}
     >
       {target && (
@@ -175,6 +176,16 @@ export const QuickPickConfirmModal: React.FC<QuickPickConfirmModalProps> = ({
               </div>
             </div>
           </div>
+
+          {target.isBeforeCurrent && (
+            <div className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800/70 dark:bg-amber-950/40">
+              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs font-semibold leading-relaxed text-amber-950 dark:text-amber-200">
+                Lưu ý: Khung giờ này nằm trước thời gian hiện tại. Vui lòng kiểm tra kỹ thời gian chỉ định chụp X-quang trước khi xác nhận.
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-2.5">
             <button
               type="button"

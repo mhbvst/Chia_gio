@@ -26,6 +26,7 @@ import {
   verifyPasswordAgainstConfig,
   writeSettingsRecord,
 } from './src/server/storage';
+import { createGomokuManager } from './src/server/gomokuServer';
 
 dotenv.config();
 
@@ -630,6 +631,8 @@ async function startServer() {
     }
   });
 
+  const gomokuManager = createGomokuManager(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -648,6 +651,7 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Hospital Pro X-Ray Scheduler listening on port ${PORT}`);
   });
+  gomokuManager.attachWebSocket(server);
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {

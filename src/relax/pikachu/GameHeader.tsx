@@ -1,6 +1,6 @@
 import React from 'react';
 import { Flame, Trophy } from 'lucide-react';
-import { PikachuDifficulty, PikachuPlayContext } from '../GameStorage';
+import { DifficultyTrackId, PikachuDifficulty, PikachuPlayContext } from '../GameStorage';
 import {
   BoardShape,
   formatDurationMMSS,
@@ -12,11 +12,14 @@ import {
   getBoardShapeLabel,
   getCampaignModeLabel,
   getMovementLabel,
+  getMovementShortTag,
   CampaignLevelMode,
 } from './LevelCatalog';
+import { DIFFICULTY_TRACK_META } from './DifficultyTrackCatalog';
 
 interface GameHeaderProps {
   playContext: PikachuPlayContext;
+  trackDifficulty?: DifficultyTrackId;
   level: number;
   levelName?: string;
   chapterTitle?: string;
@@ -24,6 +27,7 @@ interface GameHeaderProps {
   boardShape?: BoardShape;
   movement?: MovementMechanic;
   movementSequence?: MovementMechanic[];
+  nextCycleStep?: MovementMechanic;
   survivalStreak?: number;
   shufflesLeft: number;
   score: number;
@@ -45,6 +49,7 @@ interface GameHeaderProps {
 
 export const GameHeader: React.FC<GameHeaderProps> = ({
   playContext,
+  trackDifficulty = 'normal',
   level,
   levelName,
   chapterTitle,
@@ -52,6 +57,7 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
   boardShape,
   movement,
   movementSequence,
+  nextCycleStep,
   survivalStreak = 1,
   shufflesLeft,
   score,
@@ -70,7 +76,8 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
   combo,
   onOpenLeaderboard,
 }) => {
-  const isMoveChallenge = playContext === 'campaign' && campaignMode === 'moveLimit' && movesLeft !== null;
+  const isLevelContext = playContext === 'campaign' || playContext === 'track';
+  const isMoveChallenge = isLevelContext && campaignMode === 'moveLimit' && movesLeft !== null;
 
   const progressRatio = isMoveChallenge && moveLimit && moveLimit > 0
     ? Math.max(0, Math.min(100, (movesLeft / moveLimit) * 100))
@@ -88,8 +95,12 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
     ((remainingSec !== null && remainingSec > 30 && remainingSec <= 60) ||
       (isMoveChallenge && movesLeft !== null && movesLeft <= 10));
 
+  const trackMeta = DIFFICULTY_TRACK_META[trackDifficulty];
+
   const modeSummaryLabel =
-    playContext === 'campaign' && campaignMode
+    playContext === 'track'
+      ? `${trackMeta.shortLabel}${campaignMode ? ` · ${getCampaignModeLabel(campaignMode)}` : ''}`
+      : playContext === 'campaign' && campaignMode
       ? getCampaignModeLabel(campaignMode)
       : playContext === 'survival'
       ? `Sinh tồn · Vòng ${survivalStreak}`
@@ -114,9 +125,23 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
 
   return (
     <div className="w-full max-w-[876px] mx-auto space-y-2">
-      {/* Optional concise Campaign / Survival Title Banner */}
-      {(playContext === 'campaign' || playContext === 'survival') && (
+      {/* Optional concise Track / Campaign / Survival Title Banner */}
+      {(isLevelContext || playContext === 'survival') && (
         <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-center text-xs">
+          {playContext === 'track' && (
+            <>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded border text-[10.5px] font-extrabold ${trackMeta.badgeClass}`}
+              >
+                {trackMeta.title}
+              </span>
+              {levelName && (
+                <span className="font-extrabold text-amber-200">
+                  Màn {level}/30: {levelName}
+                </span>
+              )}
+            </>
+          )}
           {playContext === 'campaign' && levelName && (
             <>
               {chapterTitle && (
@@ -219,6 +244,14 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
               <>
                 <span aria-hidden="true" className="text-slate-500">·</span>
                 <span className="text-amber-200">{movementDisplay}</span>
+              </>
+            )}
+            {nextCycleStep && (
+              <>
+                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[10px] font-extrabold text-violet-200">
+                  Tiếp: {getMovementShortTag(nextCycleStep)}
+                </span>
               </>
             )}
             <span aria-hidden="true" className="text-slate-500">·</span>

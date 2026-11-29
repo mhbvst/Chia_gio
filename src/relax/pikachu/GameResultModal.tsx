@@ -1,11 +1,13 @@
 import React from 'react';
 import { Award, Clock, Home, Map, Play, RotateCcw, Sparkles, Star } from 'lucide-react';
-import { PikachuPlayContext } from '../GameStorage';
+import { DifficultyTrackId, PikachuPlayContext } from '../GameStorage';
 import { formatDurationMMSS } from './GameEngine';
+import { DIFFICULTY_TRACK_META } from './DifficultyTrackCatalog';
 
 interface GameResultModalProps {
   status: 'VICTORY' | 'GAME_OVER';
   playContext: PikachuPlayContext;
+  trackDifficulty?: DifficultyTrackId;
   level: number;
   levelName?: string;
   starsEarned?: 0 | 1 | 2 | 3;
@@ -44,6 +46,7 @@ const RETRO_CONFETTI = [
 export const GameResultModal: React.FC<GameResultModalProps> = ({
   status,
   playContext,
+  trackDifficulty = 'normal',
   level,
   levelName,
   starsEarned = 0,
@@ -65,13 +68,19 @@ export const GameResultModal: React.FC<GameResultModalProps> = ({
   onExitToHub,
 }) => {
   const isWin = status === 'VICTORY';
+  const isStagedLevel = playContext === 'campaign' || playContext === 'track';
+  const trackLabel = DIFFICULTY_TRACK_META[trackDifficulty].shortLabel;
 
   const headline = isWin
-    ? playContext === 'campaign'
+    ? playContext === 'track'
+      ? `Hoàn thành ${trackLabel} · Màn ${level}${levelName ? `: ${levelName}` : ''}`
+      : playContext === 'campaign'
       ? `Hoàn thành Màn ${level}${levelName ? `: ${levelName}` : ''}`
       : playContext === 'survival'
       ? `Vượt qua Vòng Sinh tồn ${level}`
       : `Hoàn thành Bàn ${level}`
+    : playContext === 'track'
+    ? `Chưa hoàn thành ${trackLabel} · Màn ${level}`
     : playContext === 'campaign'
     ? `Chưa hoàn thành Màn ${level}`
     : playContext === 'survival'
@@ -113,8 +122,8 @@ export const GameResultModal: React.FC<GameResultModalProps> = ({
             {isWin ? <Award className="w-7 h-7" /> : <Clock className="w-7 h-7" />}
           </div>
 
-          {/* 3-Star Campaign Rating */}
-          {isWin && playContext === 'campaign' && starsEarned > 0 && (
+          {/* 3-Star Campaign / Track Rating */}
+          {isWin && isStagedLevel && starsEarned > 0 && (
             <div className="relative flex items-center justify-center gap-2 mb-2.5">
               {[1, 2, 3].map((idx) => (
                 <Star
@@ -138,7 +147,7 @@ export const GameResultModal: React.FC<GameResultModalProps> = ({
               : failReason || 'Thời gian quy định đã kết thúc. Bạn có thể thử lại ngay.'}
           </p>
 
-          {isWin && playContext === 'campaign' && starThreeTargetDesc && starsEarned < 3 && (
+          {isWin && isStagedLevel && starThreeTargetDesc && starsEarned < 3 && (
             <div className="relative mt-2 text-[11px] font-semibold text-sky-300/90">
               Mục tiêu 3★: {starThreeTargetDesc}
             </div>
@@ -210,7 +219,7 @@ export const GameResultModal: React.FC<GameResultModalProps> = ({
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>
-                    {playContext === 'campaign'
+                    {isStagedLevel
                       ? `Màn ${level + 1}`
                       : playContext === 'survival'
                       ? `Vòng ${level + 1}`

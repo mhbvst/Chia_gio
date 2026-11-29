@@ -1,12 +1,23 @@
 import { PikachuDifficulty } from '../GameStorage';
 import { getSpritePack } from './GameAssets';
+import {
+  applyTileMovement,
+  BoardMatrix,
+  getNextCycleStep,
+  GridPoint,
+  MovementMechanic,
+  MovementStepResult,
+  TileMovementDelta,
+} from './TileMovementEngine';
 
-export interface GridPoint {
-  r: number; // 0..rows-1 inside board, -1 or rows on outer border
-  c: number; // 0..cols-1 inside board, -1 or cols on outer border
-}
-
-export type BoardMatrix = (string | null)[][];
+export type {
+  BoardMatrix,
+  GridPoint,
+  MovementMechanic,
+  MovementStepResult,
+  TileMovementDelta,
+};
+export { applyTileMovement, getNextCycleStep };
 
 export type GravityMode = 'none' | 'down' | 'up' | 'left' | 'right';
 
@@ -534,19 +545,6 @@ export type BoardShape =
   | 'wave'
   | 'custom';
 
-export type MovementMechanic =
-  | 'static'
-  | 'fall'
-  | 'rise'
-  | 'shiftLeft'
-  | 'shiftRight'
-  | 'centerCollapseH'
-  | 'centerCollapseV'
-  | 'centerCollapse4'
-  | 'outward'
-  | 'rotate90'
-  | 'multi';
-
 export function countMaskCells(mask: boolean[][]): number {
   let count = 0;
   for (const row of mask) {
@@ -712,118 +710,6 @@ export function rotateBoardAndMask90(
   return { board: nextBoard, mask: nextMask };
 }
 
-function compactSegment(
-  items: (string | null)[],
-  towardEnd: boolean
-): (string | null)[] {
-  const nonNull = items.filter((v): v is string => v !== null);
-  const padCount = items.length - nonNull.length;
-  const nulls: (string | null)[] = Array.from({ length: padCount }, () => null);
-  return towardEnd ? [...nulls, ...nonNull] : [...nonNull, ...nulls];
-}
-
-function applyMaskedHorizontal(
-  board: BoardMatrix,
-  mask: boolean[][] | undefined,
-  mode: 'left' | 'right' | 'centerIn' | 'outward'
-): BoardMatrix {
-  const rows = board.length;
-  const cols = board[0]?.length ?? 0;
-  const next: BoardMatrix = Array.from({ length: rows }, () =>
-    Array.from({ length: cols }, () => null)
-  );
-
-  const mid = Math.floor(cols / 2);
-
-  for (let r = 0; r < rows; r++) {
-    const processRange = (startC: number, endC: number, towardRight: boolean) => {
-      let c = startC;
-      while (c < endC) {
-        if (mask && !mask[r][c]) {
-          c++;
-          continue;
-        }
-        const runStart = c;
-        const segment: (string | null)[] = [];
-        while (c < endC && (!mask || mask[r][c])) {
-          segment.push(board[r][c]);
-          c++;
-        }
-        const compacted = compactSegment(segment, towardRight);
-        for (let i = 0; i < compacted.length; i++) {
-          next[r][runStart + i] = compacted[i];
-        }
-      }
-    };
-
-    if (mode === 'left') {
-      processRange(0, cols, false);
-    } else if (mode === 'right') {
-      processRange(0, cols, true);
-    } else if (mode === 'centerIn') {
-      processRange(0, mid, true);
-      processRange(mid, cols, false);
-    } else {
-      // outward
-      processRange(0, mid, false);
-      processRange(mid, cols, true);
-    }
-  }
-
-  return next;
-}
-
-function applyMaskedVertical(
-  board: BoardMatrix,
-  mask: boolean[][] | undefined,
-  mode: 'up' | 'down' | 'centerIn' | 'outward'
-): BoardMatrix {
-  const rows = board.length;
-  const cols = board[0]?.length ?? 0;
-  const next: BoardMatrix = Array.from({ length: rows }, () =>
-    Array.from({ length: cols }, () => null)
-  );
-
-  const mid = Math.floor(rows / 2);
-
-  for (let c = 0; c < cols; c++) {
-    const processRange = (startR: number, endR: number, towardBottom: boolean) => {
-      let r = startR;
-      while (r < endR) {
-        if (mask && !mask[r][c]) {
-          r++;
-          continue;
-        }
-        const runStart = r;
-        const segment: (string | null)[] = [];
-        while (r < endR && (!mask || mask[r][c])) {
-          segment.push(board[r][c]);
-          r++;
-        }
-        const compacted = compactSegment(segment, towardBottom);
-        for (let i = 0; i < compacted.length; i++) {
-          next[runStart + i][c] = compacted[i];
-        }
-      }
-    };
-
-    if (mode === 'up') {
-      processRange(0, rows, false);
-    } else if (mode === 'down') {
-      processRange(0, rows, true);
-    } else if (mode === 'centerIn') {
-      processRange(0, mid, true);
-      processRange(mid, rows, false);
-    } else {
-      // outward
-      processRange(0, mid, false);
-      processRange(mid, rows, true);
-    }
-  }
-
-  return next;
-}
-
 export function applyLevelMovement(params: {
   board: BoardMatrix;
   mask?: boolean[][];
@@ -831,126 +717,8 @@ export function applyLevelMovement(params: {
   movementSequence?: MovementMechanic[];
   matchedPairsTotal?: number;
   rotateEveryPairs?: number;
-}): {
-  board: BoardMatrix;
-  mask?: boolean[][];
-  appliedMovement: MovementMechanic;
-  rotated: boolean;
-} {
-  const { board, mask, movement, movementSequence, matchedPairsTotal = 0, rotateEveryPairs = 5 } =
-    params;
-
-  if (movement === 'static') {
-    return { board: board.map((r) => [...r]), mask, appliedMovement: 'static', rotated: false };
-  }
-
-  if (movement === 'fall') {
-    return {
-      board: applyMaskedVertical(board, mask, 'down'),
-      mask,
-      appliedMovement: 'fall',
-      rotated: false,
-    };
-  }
-  if (movement === 'rise') {
-    return {
-      board: applyMaskedVertical(board, mask, 'up'),
-      mask,
-      appliedMovement: 'rise',
-      rotated: false,
-    };
-  }
-  if (movement === 'shiftLeft') {
-    return {
-      board: applyMaskedHorizontal(board, mask, 'left'),
-      mask,
-      appliedMovement: 'shiftLeft',
-      rotated: false,
-    };
-  }
-  if (movement === 'shiftRight') {
-    return {
-      board: applyMaskedHorizontal(board, mask, 'right'),
-      mask,
-      appliedMovement: 'shiftRight',
-      rotated: false,
-    };
-  }
-  if (movement === 'centerCollapseH') {
-    return {
-      board: applyMaskedHorizontal(board, mask, 'centerIn'),
-      mask,
-      appliedMovement: 'centerCollapseH',
-      rotated: false,
-    };
-  }
-  if (movement === 'centerCollapseV') {
-    return {
-      board: applyMaskedVertical(board, mask, 'centerIn'),
-      mask,
-      appliedMovement: 'centerCollapseV',
-      rotated: false,
-    };
-  }
-  if (movement === 'centerCollapse4') {
-    const step1 = applyMaskedHorizontal(board, mask, 'centerIn');
-    const step2 = applyMaskedVertical(step1, mask, 'centerIn');
-    return {
-      board: step2,
-      mask,
-      appliedMovement: 'centerCollapse4',
-      rotated: false,
-    };
-  }
-  if (movement === 'outward') {
-    const step1 = applyMaskedHorizontal(board, mask, 'outward');
-    const step2 = applyMaskedVertical(step1, mask, 'outward');
-    return {
-      board: step2,
-      mask,
-      appliedMovement: 'outward',
-      rotated: false,
-    };
-  }
-  if (movement === 'rotate90') {
-    if (matchedPairsTotal > 0 && matchedPairsTotal % Math.max(2, rotateEveryPairs) === 0) {
-      const rot = rotateBoardAndMask90(board, mask);
-      return {
-        board: rot.board,
-        mask: rot.mask,
-        appliedMovement: 'rotate90',
-        rotated: true,
-      };
-    }
-    return { board: board.map((r) => [...r]), mask, appliedMovement: 'static', rotated: false };
-  }
-
-  // multi: execute sequential priority list without conflicts
-  const seq: MovementMechanic[] =
-    movementSequence && movementSequence.length > 0 ? movementSequence : ['fall', 'shiftLeft'];
-  let curBoard = board.map((r) => [...r]);
-  let curMask = mask;
-  let lastApplied: MovementMechanic = 'fall';
-  let rotated = false;
-
-  for (const step of seq) {
-    if (step === 'multi') continue;
-    const res = applyLevelMovement({
-      board: curBoard,
-      mask: curMask,
-      movement: step,
-      matchedPairsTotal,
-      rotateEveryPairs,
-    });
-    curBoard = res.board;
-    curMask = res.mask;
-    if (res.appliedMovement !== 'static') {
-      lastApplied = res.appliedMovement;
-    }
-    if (res.rotated) rotated = true;
-  }
-
-  return { board: curBoard, mask: curMask, appliedMovement: lastApplied, rotated };
+}): MovementStepResult {
+  return applyTileMovement(params);
 }
 
 export function generateMaskedPikachuBoard(params: {
