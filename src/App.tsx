@@ -214,7 +214,30 @@ function persistDisplaySettings(settings: TableDisplaySettings): void {
   writeCookieValue(DISPLAY_SETTINGS_STORAGE_KEY, serialized);
 }
 
+const INVITE_GUEST_SESSION_KEY = 'relax_gomoku_invite_only_session_v1';
+
+function readInitialInviteContext(): { isInviteGuest: boolean; roomCode: string | null } {
+  try {
+    const url = new URL(window.location.href);
+    const rawCode = (url.searchParams.get('gomokuRoom') || '').trim().toUpperCase();
+    if (/^[A-Z0-9]{4,12}$/.test(rawCode)) {
+      sessionStorage.setItem(INVITE_GUEST_SESSION_KEY, '1');
+      sessionStorage.setItem('relax_active_game_id', 'caro');
+      return { isInviteGuest: true, roomCode: rawCode };
+    }
+    return {
+      isInviteGuest: sessionStorage.getItem(INVITE_GUEST_SESSION_KEY) === '1',
+      roomCode: null,
+    };
+  } catch {
+    return { isInviteGuest: false, roomCode: null };
+  }
+}
+
 export default function App() {
+  const initialInviteCtx = useMemo(() => readInitialInviteContext(), []);
+  const isInviteGuestMode = initialInviteCtx.isInviteGuest;
+
   // ===== Device machine lock =====
   const [lockedMachine, setLockedMachine] = useState<MachineKey | null>(() => {
     const saved = localStorage.getItem(LOCK_STORAGE_KEY);
@@ -227,10 +250,16 @@ export default function App() {
   });
 
   // ===== Active Workspace Section & Sidebar state =====
-  const [activeSection, setActiveSection] = useState<'schedule' | 'relax'>('schedule');
-  const [relaxMounted, setRelaxMounted] = useState(false);
-  const [requestedRelaxGame, setRequestedRelaxGame] = useState<RelaxGameId | null>(null);
-  const [pendingGomokuJoinRoomId, setPendingGomokuJoinRoomId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<'schedule' | 'relax'>(() =>
+    initialInviteCtx.isInviteGuest ? 'relax' : 'schedule'
+  );
+  const [relaxMounted, setRelaxMounted] = useState(() => initialInviteCtx.isInviteGuest);
+  const [requestedRelaxGame, setRequestedRelaxGame] = useState<RelaxGameId | null>(() =>
+    initialInviteCtx.roomCode ? 'caro' : null
+  );
+  const [pendingGomokuJoinRoomId, setPendingGomokuJoinRoomId] = useState<string | null>(
+    () => initialInviteCtx.roomCode
+  );
   const [incomingGomokuInvite, setIncomingGomokuInvite] = useState<GomokuMachineInvite | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
@@ -485,6 +514,7 @@ export default function App() {
 
   // Initial load: get server today (Asia/Ho_Chi_Minh), states, auth status, and settings
   useEffect(() => {
+    if (isInviteGuestMode) return;
     let mounted = true;
     (async () => {
       try {
@@ -526,10 +556,11 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [loadDateStates]);
+  }, [isInviteGuestMode, loadDateStates]);
 
   // Periodic background sync (15-19s jittered + exponential backoff on error + focus sync)
   useEffect(() => {
+    if (isInviteGuestMode) return;
     let timerId: number | null = null;
     let cancelled = false;
 
@@ -560,7 +591,7 @@ export default function App() {
       if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [viewedDateKey, loadDateStates]);
+  }, [isInviteGuestMode, viewedDateKey, loadDateStates]);
 
   // ===== Derived date & session stats =====
   const dateRelation = compareDateWithToday(viewedDateKey, todayKey);
@@ -609,6 +640,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isInviteGuestMode) {
+      const gSettings = loadGomokuSettings();
+      gomokuWsClient.setPresence({
+        playerName: gSettings.playerName,
+        lockedMachineKey: null,
+        lockedMachineName: null,
+      });
+      return;
+    }
     if (!lockedMachine && !relaxMounted) return;
     const lockedCfg = lockedMachine ? dynamicMachineMap[lockedMachine] : null;
     const gSettings = loadGomokuSettings();
@@ -617,25 +657,22 @@ export default function App() {
       lockedMachineKey: lockedMachine,
       lockedMachineName: lockedCfg?.name || null,
     });
-  }, [lockedMachine, relaxMounted, dynamicMachineMap]);
+  }, [isInviteGuestMode, lockedMachine, relaxMounted, dynamicMachineMap]);
 
-  // Support opening shared Gomoku invite URL (?gomokuRoom=XXXXXX)
+  // Clean up ?gomokuRoom query parameter after reading it & set standalone title for invite guests
   useEffect(() => {
+    if (!isInviteGuestMode) return;
     try {
+      document.title = 'Gomoku Classic – Cờ Caro Online Battle';
       const url = new URL(window.location.href);
-      const roomCode = (url.searchParams.get('gomokuRoom') || '').trim().toUpperCase();
-      if (/^[A-Z0-9]{4,12}$/.test(roomCode)) {
-        setPendingGomokuJoinRoomId(roomCode);
-        setRequestedRelaxGame('caro');
-        setRelaxMounted(true);
-        setActiveSection('relax');
+      if (url.searchParams.has('gomokuRoom')) {
         url.searchParams.delete('gomokuRoom');
         window.history.replaceState({}, '', url.toString());
       }
     } catch {
       // Ignore URL parse issues
     }
-  }, []);
+  }, [isInviteGuestMode]);
 
   const checkedCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1613,19 +1650,27 @@ export default function App() {
   };
 
   return (
-    <div className="print-root h-dvh overflow-hidden flex bg-[#EEF4FB] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100 transition-colors">
-      {/* ===== Desktop Left Sidebar ===== */}
-      <aside
-        className={`no-print hidden lg:block shrink-0 border-r border-[#C7D6E8] dark:border-slate-800 bg-white dark:bg-slate-900 h-full transition-[width] duration-200 ${
-          sidebarCollapsed ? 'w-[76px]' : 'w-[260px]'
-        }`}
-        aria-label="Thanh điều hướng chính"
-      >
-        {renderSidebarContent(false)}
-      </aside>
+    <div
+      className={`print-root h-dvh overflow-hidden flex transition-colors ${
+        isInviteGuestMode
+          ? 'bg-[#050C17] text-slate-100'
+          : 'bg-[#EEF4FB] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100'
+      }`}
+    >
+      {/* ===== Desktop Left Sidebar (hidden when accessed via Gomoku invite link) ===== */}
+      {!isInviteGuestMode && (
+        <aside
+          className={`no-print hidden lg:block shrink-0 border-r border-[#C7D6E8] dark:border-slate-800 bg-white dark:bg-slate-900 h-full transition-[width] duration-200 ${
+            sidebarCollapsed ? 'w-[76px]' : 'w-[260px]'
+          }`}
+          aria-label="Thanh điều hướng chính"
+        >
+          {renderSidebarContent(false)}
+        </aside>
+      )}
 
       {/* ===== Mobile Slide-over Sidebar ===== */}
-      {mobileSidebarOpen && (
+      {!isInviteGuestMode && mobileSidebarOpen && (
         <div className="no-print fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-[#0F172A]/45 backdrop-blur-[1px]"
@@ -1643,7 +1688,8 @@ export default function App() {
         data-outer-scroll="true"
         className="print-scroll-reset dual-scroll flex-1 min-w-0 h-full overflow-y-auto flex flex-col"
       >
-        {/* Top Header */}
+        {/* Top Header (hidden when accessed via Gomoku invite link) */}
+        {!isInviteGuestMode && (
         <header className="no-print relative z-30 bg-white dark:bg-slate-900 border-b border-[#C7D6E8] dark:border-slate-800 px-4 sm:px-6 py-2.5">
           <div className="max-w-[1360px] mx-auto flex flex-wrap items-center justify-between gap-3">
             {/* Left: Mobile drawer button + Contextual Breadcrumb */}
@@ -1756,6 +1802,7 @@ export default function App() {
             </div>
           </div>
         </header>
+        )}
 
         {/* Main Content Viewport */}
         <main className="flex-1 px-4 sm:px-6 py-3.5 sm:py-4">
@@ -1763,11 +1810,14 @@ export default function App() {
             <div className={activeSection === 'relax' ? 'no-print block' : 'no-print hidden'}>
               <RelaxMenu
                 isActive={activeSection === 'relax'}
-                onBackToApp={() => setActiveSection('schedule')}
-                machines={gomokuMachineOptions}
-                currentMachineKey={activeMachineConfig.key}
-                currentMachineName={activeMachineConfig.name}
-                lockedMachineKey={lockedMachine}
+                hideWorkNavigation={isInviteGuestMode}
+                onBackToApp={() => {
+                  if (!isInviteGuestMode) setActiveSection('schedule');
+                }}
+                machines={isInviteGuestMode ? [] : gomokuMachineOptions}
+                currentMachineKey={isInviteGuestMode ? null : activeMachineConfig.key}
+                currentMachineName={isInviteGuestMode ? null : activeMachineConfig.name}
+                lockedMachineKey={isInviteGuestMode ? null : lockedMachine}
                 requestedGameId={requestedRelaxGame}
                 onConsumeRequestedGame={() => setRequestedRelaxGame(null)}
                 pendingGomokuJoinRoomId={pendingGomokuJoinRoomId}
@@ -1775,7 +1825,7 @@ export default function App() {
               />
             </div>
           )}
-          {activeSection !== 'relax' && (
+          {!isInviteGuestMode && activeSection !== 'relax' && (
           <div className="max-w-[1360px] mx-auto space-y-3.5">
             {/* ===== Radiology Department Hero Banner ===== */}
             {(() => {
@@ -2277,31 +2327,35 @@ export default function App() {
         }}
       />
 
-      <MultitaskingClockPip
-        ref={pipClockRef}
-        machineName={activeMachineConfig.name}
-        lastPickedStart={lastPickedStart}
-        lastPickTone={lastPickStatus.tone}
-        isToday={isToday}
-        onOpenStateChange={setFloatingClockOpen}
-        onNotify={pushToast}
-      />
+      {!isInviteGuestMode && (
+        <MultitaskingClockPip
+          ref={pipClockRef}
+          machineName={activeMachineConfig.name}
+          lastPickedStart={lastPickedStart}
+          lastPickTone={lastPickStatus.tone}
+          isToday={isToday}
+          onOpenStateChange={setFloatingClockOpen}
+          onNotify={pushToast}
+        />
+      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      <GomokuIncomingInviteModal
-        invite={incomingGomokuInvite}
-        onAccept={(inv) => {
-          gomokuWsClient.clearIncomingInvite();
-          setPendingGomokuJoinRoomId(inv.roomId);
-          setRequestedRelaxGame('caro');
-          setRelaxMounted(true);
-          setActiveSection('relax');
-        }}
-        onDecline={(inv) => {
-          gomokuWsClient.declineIncomingInvite(inv.inviteId);
-        }}
-      />
+      {!isInviteGuestMode && (
+        <GomokuIncomingInviteModal
+          invite={incomingGomokuInvite}
+          onAccept={(inv) => {
+            gomokuWsClient.clearIncomingInvite();
+            setPendingGomokuJoinRoomId(inv.roomId);
+            setRequestedRelaxGame('caro');
+            setRelaxMounted(true);
+            setActiveSection('relax');
+          }}
+          onDecline={(inv) => {
+            gomokuWsClient.declineIncomingInvite(inv.inviteId);
+          }}
+        />
+      )}
     </div>
   );
 }

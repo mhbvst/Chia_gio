@@ -30,6 +30,7 @@ const RELAX_ACTIVE_GAME_SESSION_KEY = 'relax_active_game_id';
 interface RelaxMenuProps {
   onBackToApp: () => void;
   isActive?: boolean;
+  hideWorkNavigation?: boolean;
   machines?: GomokuMachineOption[];
   currentMachineKey?: string | null;
   currentMachineName?: string | null;
@@ -121,6 +122,7 @@ function renderUpcomingArtwork(item: RelaxGameCatalogItem): React.ReactNode {
 export const RelaxMenu: React.FC<RelaxMenuProps> = ({
   onBackToApp,
   isActive = true,
+  hideWorkNavigation = false,
   machines = [],
   currentMachineKey = null,
   currentMachineName = null,
@@ -260,14 +262,16 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
             <span>{soundEnabled ? 'Âm thanh: Bật' : 'Âm thanh: Tắt'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onBackToApp}
-            className="inline-flex items-center gap-2 h-9 px-4 text-xs font-bold rounded-lg bg-[#0D4EA6] hover:bg-[#083578] text-white transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Quay lại Lịch X-quang</span>
-          </button>
+          {!hideWorkNavigation && (
+            <button
+              type="button"
+              onClick={onBackToApp}
+              className="inline-flex items-center gap-2 h-9 px-4 text-xs font-bold rounded-lg bg-[#0D4EA6] hover:bg-[#083578] text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Quay lại Lịch X-quang</span>
+            </button>
+          )}
         </div>
       </div>
 
