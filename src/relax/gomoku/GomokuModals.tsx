@@ -13,13 +13,16 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { Palette, Sparkles } from 'lucide-react';
+import {
+  GOMOKU_PIECE_STYLES,
+  GOMOKU_THEMES,
+} from './BoardThemeManager';
 import type { GomokuSettings, GomokuStats } from './GomokuStorage';
 import type {
   GomokuAiDifficulty,
   GomokuBoardSize,
-  GomokuBoardTheme,
   GomokuMachineInvite,
-  GomokuWinRule,
 } from './GomokuTypes';
 
 function formatMatchDuration(sec: number): string {
@@ -80,8 +83,8 @@ export const GomokuGuideModal: React.FC<{
             <h4 className="font-bold text-amber-300">1. Luật chơi cơ bản</h4>
             <p>
               Hai người chơi lần lượt đặt quân <strong className="text-amber-300">X</strong> (đi
-              trước) và <strong className="text-sky-300">O</strong> lên các ô trống trên bàn cờ
-              (13×13, 15×15 hoặc 19×19). Ai tạo được một hàng liên tiếp <strong>5 quân</strong>{' '}
+              trước) và <strong className="text-sky-300">O</strong> lên các giao điểm trống trên bàn cờ
+              (10×10, 13×13, 15×15 hoặc 19×19). Ai tạo được một hàng liên tiếp <strong>5 quân</strong>{' '}
               theo chiều ngang, dọc hoặc chéo trước sẽ giành chiến thắng.
             </p>
           </div>
@@ -312,7 +315,8 @@ export const GomokuSettingsModal: React.FC<{
   settings: GomokuSettings;
   onClose: () => void;
   onSave: (next: GomokuSettings) => void;
-}> = ({ open, settings, onClose, onSave }) => {
+  onOpenBoardAppearance?: () => void;
+}> = ({ open, settings, onClose, onSave, onOpenBoardAppearance }) => {
   const [draft, setDraft] = useState<GomokuSettings>(settings);
 
   useEffect(() => {
@@ -331,16 +335,10 @@ export const GomokuSettingsModal: React.FC<{
   if (!open) return null;
 
   const sizes: { val: GomokuBoardSize; label: string }[] = [
+    { val: 10, label: '10×10 (Gọn)' },
     { val: 13, label: '13×13 (Nhanh)' },
     { val: 15, label: '15×15 (Chuẩn)' },
     { val: 19, label: '19×19 (Rộng)' },
-  ];
-
-  const themes: { val: GomokuBoardTheme; label: string }[] = [
-    { val: 'navy', label: 'Xanh Navy' },
-    { val: 'wood', label: 'Gỗ cổ điển' },
-    { val: 'emerald', label: 'Ngọc lục bảo' },
-    { val: 'slate', label: 'Đá tối' },
   ];
 
   const diffs: { val: GomokuAiDifficulty; label: string }[] = [
@@ -369,7 +367,7 @@ export const GomokuSettingsModal: React.FC<{
         role="dialog"
         aria-modal="true"
         aria-labelledby="gomoku-settings-title"
-        className="w-full max-w-lg rounded-2xl border border-[#1E3A5F] bg-[#0B1728] text-slate-100 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full max-w-2xl rounded-2xl border border-[#1E3A5F] bg-[#0B1728] text-slate-100 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
       >
         <div className="px-5 py-4 border-b border-[#1E3A5F] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -388,7 +386,7 @@ export const GomokuSettingsModal: React.FC<{
           </button>
         </div>
 
-        <div className="p-5 space-y-4 overflow-y-auto text-sm">
+        <div className="p-5 space-y-4 overflow-y-auto dual-scroll text-sm">
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5">
               Tên người chơi hiển thị
@@ -405,7 +403,7 @@ export const GomokuSettingsModal: React.FC<{
 
           <div>
             <div className="text-xs font-bold text-slate-300 mb-1.5">Kích thước bàn cờ</div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {sizes.map((s) => (
                 <button
                   key={s.val}
@@ -424,20 +422,65 @@ export const GomokuSettingsModal: React.FC<{
           </div>
 
           <div>
-            <div className="text-xs font-bold text-slate-300 mb-1.5">Giao diện bàn cờ</div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {themes.map((t) => (
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="text-xs font-bold text-slate-300">
+                Giao diện bàn cờ (8 phong cách)
+              </div>
+              {onOpenBoardAppearance && (
                 <button
-                  key={t.val}
                   type="button"
-                  onClick={() => setDraft((p) => ({ ...p, boardTheme: t.val }))}
-                  className={`py-2 px-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                    draft.boardTheme === t.val
-                      ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                  onClick={() => {
+                    onClose();
+                    onOpenBoardAppearance();
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>Xem mẫu &amp; Tùy chỉnh chi tiết</span>
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {GOMOKU_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setDraft((p) => ({ ...p, boardTheme: t.id }))}
+                  className={`py-2 px-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2 ${
+                    draft.boardTheme === t.id
+                      ? 'border-sky-400 bg-sky-500/20 text-white'
                       : 'border-[#1E3A5F] bg-[#0F2038] text-slate-300 hover:border-sky-500/60'
                   }`}
                 >
-                  {t.label}
+                  <span
+                    className="w-4 h-4 rounded-sm border shrink-0"
+                    style={{
+                      backgroundColor: t.boardBg,
+                      borderColor: t.lineColor,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-bold truncate">{t.subtitle}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-bold text-slate-300 mb-1.5">Kiểu quân cờ</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {GOMOKU_PIECE_STYLES.map((ps) => (
+                <button
+                  key={ps.id}
+                  type="button"
+                  onClick={() => setDraft((p) => ({ ...p, pieceStyle: ps.id }))}
+                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer truncate ${
+                    draft.pieceStyle === ps.id
+                      ? 'border-amber-400 bg-amber-400/15 text-amber-300'
+                      : 'border-[#1E3A5F] bg-[#0F2038] text-slate-300 hover:border-sky-500/60'
+                  }`}
+                >
+                  {ps.name}
                 </button>
               ))}
             </div>
@@ -491,18 +534,68 @@ export const GomokuSettingsModal: React.FC<{
               onClick={() =>
                 setDraft((p) => ({
                   ...p,
-                  winRule: p.winRule === 'standard' ? 'exact5' : 'standard',
+                  showLastMoveHighlight: !p.showLastMoveHighlight,
                 }))
               }
               className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#1E3A5F] bg-[#0F2038] text-left cursor-pointer"
             >
               <div>
-                <div className="text-xs font-bold text-white">Luật thắng</div>
+                <div className="text-xs font-bold text-white">Highlight nước cuối</div>
                 <div className="text-[11px] text-slate-400">
-                  {draft.winRule === 'standard' ? 'Đủ 5 quân trở lên' : 'Đúng 5 quân'}
+                  {draft.showLastMoveHighlight ? 'Đang bật' : 'Đang tắt'}
                 </div>
               </div>
-              <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+              <Sparkles
+                className={`w-4 h-4 shrink-0 ${
+                  draft.showLastMoveHighlight ? 'text-sky-400' : 'text-slate-500'
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((p) => ({
+                  ...p,
+                  glowEffectsEnabled: !p.glowEffectsEnabled,
+                }))
+              }
+              className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#1E3A5F] bg-[#0F2038] text-left cursor-pointer"
+            >
+              <div>
+                <div className="text-xs font-bold text-white">Hiệu ứng phát sáng</div>
+                <div className="text-[11px] text-slate-400">
+                  {draft.glowEffectsEnabled ? 'Đang bật' : 'Đang tắt'}
+                </div>
+              </div>
+              <Sparkles
+                className={`w-4 h-4 shrink-0 ${
+                  draft.glowEffectsEnabled ? 'text-amber-400' : 'text-slate-500'
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((p) => ({
+                  ...p,
+                  animationsEnabled: !p.animationsEnabled,
+                }))
+              }
+              className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#1E3A5F] bg-[#0F2038] text-left cursor-pointer"
+            >
+              <div>
+                <div className="text-xs font-bold text-white">Hiệu ứng chuyển động</div>
+                <div className="text-[11px] text-slate-400">
+                  {draft.animationsEnabled ? 'Đang bật' : 'Đang tắt'}
+                </div>
+              </div>
+              <Sparkles
+                className={`w-4 h-4 shrink-0 ${
+                  draft.animationsEnabled ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
             </button>
 
             <button
@@ -523,6 +616,27 @@ export const GomokuSettingsModal: React.FC<{
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setDraft((p) => ({
+                ...p,
+                winRule: p.winRule === 'standard' ? 'exact5' : 'standard',
+              }))
+            }
+            className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#1E3A5F] bg-[#0F2038] text-left cursor-pointer"
+          >
+            <div>
+              <div className="text-xs font-bold text-white">Luật thắng</div>
+              <div className="text-[11px] text-slate-400">
+                {draft.winRule === 'standard'
+                  ? 'Đủ 5 quân liên tiếp trở lên'
+                  : 'Đúng chính xác 5 quân liên tiếp'}
+              </div>
+            </div>
+            <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+          </button>
         </div>
 
         <div className="px-5 py-3.5 border-t border-[#1E3A5F] flex items-center justify-end gap-2.5">

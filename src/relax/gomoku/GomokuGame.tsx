@@ -6,11 +6,15 @@ import {
   Check,
   Clock,
   Copy,
+  Flag,
   Globe,
+  Handshake,
   History,
   Link2,
   ListChecks,
   LogOut,
+  Palette,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
@@ -27,6 +31,11 @@ import {
 } from 'lucide-react';
 import { soundManager } from '../GameSound';
 import { saveGlobalRelaxSettings, loadGlobalRelaxSettings } from '../GameStorage';
+import { BoardSettingsModal } from './BoardSettingsModal';
+import {
+  GOMOKU_THEMES,
+  getBoardThemeConfig,
+} from './BoardThemeManager';
 import { chooseGomokuAiMove } from './GomokuAI';
 import { GomokuBoard } from './GomokuBoard';
 import {
@@ -42,13 +51,17 @@ import {
   GomokuSendInviteConfirmModal,
   GomokuSettingsModal,
 } from './GomokuModals';
+import { PieceRenderer } from './PieceRenderer';
 import {
   clearGomokuHistory,
+  clearGomokuOfflineProgress,
   GomokuSettings,
   GomokuStats,
+  loadGomokuOfflineProgress,
   loadGomokuSettings,
   loadGomokuStats,
   recordGomokuMatch,
+  saveGomokuOfflineProgress,
   saveGomokuSettings,
 } from './GomokuStorage';
 import type {
@@ -109,6 +122,18 @@ function formatMMSS(sec: number): string {
   return `${mm}:${ss}`;
 }
 
+function formatCoordLabel(row: number, col: number): string {
+  const colChar = String.fromCharCode(65 + (col >= 8 ? col + 1 : col));
+  return `${colChar}${row + 1}`;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'PL';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
 export const GomokuGame: React.FC<GomokuGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
@@ -132,6 +157,20 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   const [guideOpen, setGuideOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+
+  // Match Session Scoreboards & Action Confirmations
+  const [offlineSessionScore, setOfflineSessionScore] = useState<{ X: number; O: number }>({
+    X: 0,
+    O: 0,
+  });
+  const [onlineSessionScore, setOnlineSessionScore] = useState<{ X: number; O: number }>({
+    X: 0,
+    O: 0,
+  });
+  const [confirmDrawPending, setConfirmDrawPending] = useState(false);
+  const [confirmSurrenderPending, setConfirmSurrenderPending] = useState(false);
+  const [opponentMoveAlert, setOpponentMoveAlert] = useState<string | null>(null);
 
   // Toast / banner inside Gomoku
   const [banner, setBanner] = useState<{
@@ -227,6 +266,46 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     onConsumePendingJoinRoom,
   ]);
 
+  // Notify briefly when opponent places a move in Online match
+  const lastSeenOnlineMoveRef = useRef<string | null>(null);
+  useEffect(() => {
+    const room = wsSnap.room;
+    if (!room || !room.lastMove) return;
+    const moveKey = `${room.roomId}:${room.lastMove.moveIndex}:${room.lastMove.at}`;
+    if (lastSeenOnlineMoveRef.current === moveKey) return;
+    lastSeenOnlineMoveRef.current = moveKey;
+    if (wsSnap.yourMark && room.lastMove.mark !== wsSnap.yourMark) {
+      soundManager.playSelect();
+      setOpponentMoveAlert(
+        `Đối thủ vừa đánh tại ${formatCoordLabel(room.lastMove.row, room.lastMove.col)}`
+      );
+      const t = window.setTimeout(() => setOpponentMoveAlert(null), 2600);
+      return () => window.clearTimeout(t);
+    }
+  }, [wsSnap.room?.roomId, wsSnap.room?.lastMove, wsSnap.yourMark]);
+
+  // Reset online session score only when entering a brand new room ID
+  const lastOnlineScoreRoomIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const rid = wsSnap.room?.roomId || null;
+    if (rid && rid !== lastOnlineScoreRoomIdRef.current) {
+      lastOnlineScoreRoomIdRef.current = rid;
+      setOnlineSessionScore({ X: 0, O: 0 });
+      setConfirmDrawPending(false);
+      setConfirmSurrenderPending(false);
+      setIsOnlinePaused(false);
+    } else if (!rid) {
+      lastOnlineScoreRoomIdRef.current = null;
+      setIsOnlinePaused(false);
+    }
+  }, [wsSnap.room?.roomId]);
+
+  useEffect(() => {
+    if (wsSnap.room && wsSnap.room.status !== 'PLAYING') {
+      setIsOnlinePaused(false);
+    }
+  }, [wsSnap.room?.status]);
+
   // Record finished online matches cleanly once per round
   useEffect(() => {
     const room = wsSnap.room;
@@ -234,6 +313,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     const matchKey = `${room.roomId}:${room.movesCount}:${room.winner}:${room.updatedAt}`;
     if (lastTrackedOnlineMatchIdRef.current === matchKey) return;
     lastTrackedOnlineMatchIdRef.current = matchKey;
+
+    if (room.winner === 'X' || room.winner === 'O') {
+      const winnerMark = room.winner;
+      setOnlineSessionScore((prev) => ({
+        ...prev,
+        [winnerMark]: prev[winnerMark] + 1,
+      }));
+    }
 
     if (wsSnap.yourMark) {
       if (room.winner === 'DRAW') {
@@ -291,6 +378,153 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   const [offlineTurnRemaining, setOfflineTurnRemaining] = useState<number | null>(
     settings.turnTimeLimitSec
   );
+  const [isOfflinePaused, setIsOfflinePaused] = useState(false);
+  const [isOnlinePaused, setIsOnlinePaused] = useState(false);
+  const offlineElapsedBaseRef = useRef<number>(0);
+  const offlineActiveSegmentStartRef = useRef<number>(Date.now());
+  const hasHydratedOfflineRef = useRef<boolean>(false);
+
+  const getOfflineElapsedSec = useCallback(() => {
+    const activeExtra =
+      isOfflinePaused || offlineWinner !== null
+        ? 0
+        : Math.max(0, Math.round((Date.now() - offlineActiveSegmentStartRef.current) / 1000));
+    return Math.max(1, offlineElapsedBaseRef.current + activeExtra);
+  }, [isOfflinePaused, offlineWinner]);
+
+  const handlePauseOffline = useCallback(() => {
+    if (screen !== 'PLAYING_OFFLINE' || offlineWinner !== null || isOfflinePaused) return;
+    offlineElapsedBaseRef.current += Math.max(
+      0,
+      Math.round((Date.now() - offlineActiveSegmentStartRef.current) / 1000)
+    );
+    setConfirmDrawPending(false);
+    setConfirmSurrenderPending(false);
+    setAiThinking(false);
+    setIsOfflinePaused(true);
+  }, [screen, offlineWinner, isOfflinePaused]);
+
+  const handleResumeOffline = useCallback(() => {
+    if (!isOfflinePaused) return;
+    offlineActiveSegmentStartRef.current = Date.now();
+    setIsOfflinePaused(false);
+  }, [isOfflinePaused]);
+
+  // Restore saved offline match (including paused state) on mount
+  useEffect(() => {
+    if (hasHydratedOfflineRef.current) return;
+    hasHydratedOfflineRef.current = true;
+    if (pendingJoinRoomId || gomokuWsClient.getSnapshot().room) return;
+
+    const saved = loadGomokuOfflineProgress();
+    if (!saved) return;
+    if (saved.movesHistory.length === 0 && !saved.paused) return;
+
+    setOfflineMode(saved.mode);
+    setOfflineSize(saved.boardSize);
+    setOfflineWinRule(saved.winRule);
+    setOfflineTurnLimit(saved.turnTimeLimitSec);
+    setAiDifficulty(saved.aiDifficulty);
+    setPlayerAiMark(saved.playerAiMark);
+    setBoard(saved.board);
+    setMovesHistory(saved.movesHistory);
+    setCurrentTurn(saved.currentTurn);
+    setOfflineWinner(null);
+    setOfflineWinReason(null);
+    setWinningLine(null);
+    setAiThinking(false);
+    offlineElapsedBaseRef.current = saved.elapsedSec;
+    offlineActiveSegmentStartRef.current = Date.now();
+    setOfflineMatchStartedAt(Date.now() - saved.elapsedSec * 1000);
+    setOfflineTurnRemaining(saved.turnRemaining);
+    setOfflineSessionScore(saved.sessionScore);
+    setIsOfflinePaused(Boolean(saved.paused));
+    setScreen('PLAYING_OFFLINE');
+  }, [pendingJoinRoomId]);
+
+  // Persist active/paused offline match so switching tabs or reloading preserves Pause screen
+  useEffect(() => {
+    if (!hasHydratedOfflineRef.current) return;
+    if (screen !== 'PLAYING_OFFLINE') return;
+    if (offlineWinner !== null) {
+      clearGomokuOfflineProgress();
+      return;
+    }
+    if (movesHistory.length === 0 && !isOfflinePaused) {
+      return;
+    }
+    const elapsedSec = isOfflinePaused
+      ? offlineElapsedBaseRef.current
+      : offlineElapsedBaseRef.current +
+        Math.max(0, Math.round((Date.now() - offlineActiveSegmentStartRef.current) / 1000));
+
+    saveGomokuOfflineProgress({
+      mode: offlineMode,
+      boardSize: offlineSize,
+      winRule: offlineWinRule,
+      turnTimeLimitSec: offlineTurnLimit,
+      aiDifficulty,
+      playerAiMark,
+      board,
+      movesHistory,
+      currentTurn,
+      turnRemaining: offlineTurnRemaining,
+      elapsedSec,
+      sessionScore: offlineSessionScore,
+      paused: isOfflinePaused,
+      savedAt: Date.now(),
+    });
+  }, [
+    screen,
+    offlineWinner,
+    offlineMode,
+    offlineSize,
+    offlineWinRule,
+    offlineTurnLimit,
+    aiDifficulty,
+    playerAiMark,
+    board,
+    movesHistory,
+    currentTurn,
+    offlineTurnRemaining,
+    offlineSessionScore,
+    isOfflinePaused,
+  ]);
+
+  // Keyboard shortcut: Escape toggles Pause during an offline match
+  useEffect(() => {
+    if (
+      !isSectionActive ||
+      screen !== 'PLAYING_OFFLINE' ||
+      offlineWinner !== null ||
+      guideOpen ||
+      historyOpen ||
+      settingsOpen ||
+      boardSettingsOpen
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (isOfflinePaused) handleResumeOffline();
+        else handlePauseOffline();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isSectionActive,
+    screen,
+    offlineWinner,
+    guideOpen,
+    historyOpen,
+    settingsOpen,
+    boardSettingsOpen,
+    isOfflinePaused,
+    handlePauseOffline,
+    handleResumeOffline,
+  ]);
 
   // ===== Online Setup / Room Browser / Join Confirm State =====
   const [onlinePreferredMark, setOnlinePreferredMark] = useState<GomokuMark>('X');
@@ -332,6 +566,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     if (
       !isSectionActive ||
       screen !== 'PLAYING_OFFLINE' ||
+      isOfflinePaused ||
       offlineWinner !== null ||
       offlineTurnLimit === null ||
       aiThinking
@@ -365,10 +600,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
             winner: victor,
             winReason: 'timeout',
             movesCount: movesHistory.length,
-            durationSec: Math.max(
-              1,
-              Math.round((Date.now() - offlineMatchStartedAt) / 1000)
-            ),
+            durationSec: getOfflineElapsedSec(),
             myMark: offlineMode === 'ai' ? playerAiMark : undefined,
             aiDifficulty: offlineMode === 'ai' ? aiDifficulty : undefined,
             playedAt: new Date().toISOString(),
@@ -383,6 +615,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   }, [
     isSectionActive,
     screen,
+    isOfflinePaused,
     offlineWinner,
     offlineTurnLimit,
     aiThinking,
@@ -393,7 +626,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     settings.playerName,
     aiDifficulty,
     movesHistory.length,
-    offlineMatchStartedAt,
+    getOfflineElapsedSec,
   ]);
 
   const startOfflineMatch = useCallback(
@@ -422,7 +655,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
       setWinningLine(null);
       setAiThinking(false);
       setOfflineMatchStartedAt(Date.now());
+      offlineElapsedBaseRef.current = 0;
+      offlineActiveSegmentStartRef.current = Date.now();
+      setIsOfflinePaused(false);
+      clearGomokuOfflineProgress();
       setOfflineTurnRemaining(opts.turnLimit);
+      setConfirmDrawPending(false);
+      setConfirmSurrenderPending(false);
+      setOpponentMoveAlert(null);
       setBanner(null);
       setScreen('PLAYING_OFFLINE');
     },
@@ -445,13 +685,24 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
         };
         const nextMoves = [...movesHistory, nextMove];
         setMovesHistory(nextMoves);
+        setConfirmDrawPending(false);
+        setConfirmSurrenderPending(false);
         soundManager.playSelect();
+
+        if (offlineMode === 'ai' && mark !== playerAiMark) {
+          setOpponentMoveAlert(`AI vừa đánh tại ${formatCoordLabel(row, col)}`);
+          window.setTimeout(() => setOpponentMoveAlert(null), 2400);
+        }
 
         const win = checkWinnerAt(nextBoard, row, col, offlineWinRule);
         if (win) {
           setOfflineWinner(win.winner);
           setOfflineWinReason('five');
           setWinningLine(win.winningLine);
+          setOfflineSessionScore((prev) => ({
+            ...prev,
+            [win.winner]: prev[win.winner] + 1,
+          }));
           if (offlineMode === 'ai') {
             if (win.winner === playerAiMark) soundManager.playWin();
             else soundManager.playGameOver();
@@ -477,10 +728,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
             winner: win.winner,
             winReason: 'five',
             movesCount: nextMoves.length,
-            durationSec: Math.max(
-              1,
-              Math.round((Date.now() - offlineMatchStartedAt) / 1000)
-            ),
+            durationSec: getOfflineElapsedSec(),
             myMark: offlineMode === 'ai' ? playerAiMark : undefined,
             aiDifficulty: offlineMode === 'ai' ? aiDifficulty : undefined,
             playedAt: new Date().toISOString(),
@@ -509,10 +757,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
             winner: 'DRAW',
             winReason: 'draw',
             movesCount: nextMoves.length,
-            durationSec: Math.max(
-              1,
-              Math.round((Date.now() - offlineMatchStartedAt) / 1000)
-            ),
+            durationSec: getOfflineElapsedSec(),
             myMark: offlineMode === 'ai' ? playerAiMark : undefined,
             aiDifficulty: offlineMode === 'ai' ? aiDifficulty : undefined,
             playedAt: new Date().toISOString(),
@@ -534,14 +779,20 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
       offlineSize,
       settings.playerName,
       aiDifficulty,
-      offlineMatchStartedAt,
+      getOfflineElapsedSec,
       offlineTurnLimit,
     ]
   );
 
   // Trigger AI move automatically when it's AI's turn
   useEffect(() => {
-    if (screen !== 'PLAYING_OFFLINE' || offlineMode !== 'ai' || offlineWinner !== null) {
+    if (
+      !isSectionActive ||
+      screen !== 'PLAYING_OFFLINE' ||
+      isOfflinePaused ||
+      offlineMode !== 'ai' ||
+      offlineWinner !== null
+    ) {
       return;
     }
     const aiMark = oppositeMark(playerAiMark);
@@ -562,7 +813,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
       setAiThinking(false);
     };
   }, [
+    isSectionActive,
     screen,
+    isOfflinePaused,
     offlineMode,
     offlineWinner,
     playerAiMark,
@@ -714,6 +967,114 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     if (next) soundManager.playSelect();
   };
 
+  const handleOfflineOfferDraw = () => {
+    if (offlineWinner !== null) return;
+    if (!confirmDrawPending) {
+      setConfirmDrawPending(true);
+      setConfirmSurrenderPending(false);
+      return;
+    }
+    setConfirmDrawPending(false);
+    setOfflineWinner('DRAW');
+    setOfflineWinReason('draw');
+    soundManager.playHint();
+    const updated = recordGomokuMatch({
+      id: `off_draw_${Date.now()}`,
+      mode: offlineMode,
+      boardSize: offlineSize,
+      playerXName:
+        offlineMode === 'ai'
+          ? playerAiMark === 'X'
+            ? settings.playerName
+            : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+          : 'Người chơi 1',
+      playerOName:
+        offlineMode === 'ai'
+          ? playerAiMark === 'O'
+            ? settings.playerName
+            : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+          : 'Người chơi 2',
+      winner: 'DRAW',
+      winReason: 'draw',
+      movesCount: movesHistory.length,
+      durationSec: getOfflineElapsedSec(),
+      myMark: offlineMode === 'ai' ? playerAiMark : undefined,
+      aiDifficulty: offlineMode === 'ai' ? aiDifficulty : undefined,
+      playedAt: new Date().toISOString(),
+    });
+    setStats(updated);
+  };
+
+  const handleOfflineSurrender = () => {
+    if (offlineWinner !== null) return;
+    if (!confirmSurrenderPending) {
+      setConfirmSurrenderPending(true);
+      setConfirmDrawPending(false);
+      return;
+    }
+    setConfirmSurrenderPending(false);
+    const loserMark: GomokuMark =
+      offlineMode === 'ai' ? playerAiMark : currentTurn;
+    const victor = oppositeMark(loserMark);
+    setOfflineWinner(victor);
+    setOfflineWinReason('forfeit');
+    setOfflineSessionScore((prev) => ({
+      ...prev,
+      [victor]: prev[victor] + 1,
+    }));
+    soundManager.playGameOver();
+    const updated = recordGomokuMatch({
+      id: `off_forfeit_${Date.now()}`,
+      mode: offlineMode,
+      boardSize: offlineSize,
+      playerXName:
+        offlineMode === 'ai'
+          ? playerAiMark === 'X'
+            ? settings.playerName
+            : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+          : 'Người chơi 1',
+      playerOName:
+        offlineMode === 'ai'
+          ? playerAiMark === 'O'
+            ? settings.playerName
+            : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+          : 'Người chơi 2',
+      winner: victor,
+      winReason: 'forfeit',
+      movesCount: movesHistory.length,
+      durationSec: getOfflineElapsedSec(),
+      myMark: offlineMode === 'ai' ? playerAiMark : undefined,
+      aiDifficulty: offlineMode === 'ai' ? aiDifficulty : undefined,
+      playedAt: new Date().toISOString(),
+    });
+    setStats(updated);
+  };
+
+  // Live theme/appearance update: NEVER resets board, moves, turn, or online match
+  const handleApplyBoardAppearance = (patch: {
+    boardTheme: GomokuBoardTheme;
+    pieceStyle: GomokuSettings['pieceStyle'];
+    showLastMoveHighlight: boolean;
+    glowEffectsEnabled: boolean;
+    animationsEnabled: boolean;
+    soundEnabled: boolean;
+  }) => {
+    const updated: GomokuSettings = {
+      ...settings,
+      ...patch,
+    };
+    setSettings(updated);
+    saveGomokuSettings(updated);
+    soundManager.setEnabled(patch.soundEnabled);
+    onSyncGlobalSound(patch.soundEnabled);
+    const global = loadGlobalRelaxSettings();
+    saveGlobalRelaxSettings({ ...global, soundEnabled: patch.soundEnabled });
+    setOfflineTheme(patch.boardTheme);
+    setOnlineBoardTheme(patch.boardTheme);
+    const themeInfo = getBoardThemeConfig(patch.boardTheme);
+    showBanner('success', `Đã áp dụng giao diện ${themeInfo.name} (${themeInfo.subtitle}).`);
+  };
+
   const handleSaveSettings = (next: GomokuSettings) => {
     setSettings(next);
     saveGomokuSettings(next);
@@ -725,15 +1086,17 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
       soundEnabled: next.soundEnabled,
       playerName: next.playerName,
     });
-    setOfflineSize(next.boardSize);
     setOfflineTheme(next.boardTheme);
-    setOfflineWinRule(next.winRule);
-    setOfflineTurnLimit(next.turnTimeLimitSec);
-    setAiDifficulty(next.aiDifficulty);
-    setOnlineBoardSize(next.boardSize);
     setOnlineBoardTheme(next.boardTheme);
-    setOnlineWinRule(next.winRule);
-    setOnlineTurnLimit(next.turnTimeLimitSec);
+    if (screen !== 'PLAYING_OFFLINE') {
+      setOfflineSize(next.boardSize);
+      setOfflineWinRule(next.winRule);
+      setOfflineTurnLimit(next.turnTimeLimitSec);
+      setAiDifficulty(next.aiDifficulty);
+      setOnlineBoardSize(next.boardSize);
+      setOnlineWinRule(next.winRule);
+      setOnlineTurnLimit(next.turnTimeLimitSec);
+    }
     showBanner('success', 'Đã lưu cài đặt Cờ Caro.');
   };
 
@@ -818,6 +1181,10 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
               type="button"
               onClick={() => {
                 setBanner(null);
+                if (screen === 'PLAYING_OFFLINE') {
+                  setIsOfflinePaused(false);
+                  clearGomokuOfflineProgress();
+                }
                 setScreen('HOME');
               }}
               className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-bold rounded-lg border border-[#1E3A5F] bg-[#0D1E36] text-slate-200 hover:bg-[#152E52] transition-colors cursor-pointer whitespace-nowrap"
@@ -1026,6 +1393,15 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setBoardSettingsOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl border border-amber-400/45 bg-amber-400/10 hover:bg-amber-400/20 text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Palette className="w-4 h-4 text-amber-300" />
+                  <span>Giao diện bàn cờ (8 mẫu)</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setSettingsOpen(true)}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#0B192E] hover:bg-[#132948] text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -1114,8 +1490,8 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
               <div>
                 <div className="text-xs font-bold text-slate-300 mb-2">Kích thước bàn</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {([13, 15, 19] as GomokuBoardSize[]).map((sz) => (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([10, 13, 15, 19] as GomokuBoardSize[]).map((sz) => (
                     <button
                       key={sz}
                       type="button"
@@ -1182,8 +1558,8 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
             <div>
               <div className="text-xs font-bold text-slate-300 mb-2">Kích thước bàn cờ</div>
-              <div className="grid grid-cols-3 gap-2">
-                {([13, 15, 19] as GomokuBoardSize[]).map((sz) => (
+              <div className="grid grid-cols-4 gap-2">
+                {([10, 13, 15, 19] as GomokuBoardSize[]).map((sz) => (
                   <button
                     key={sz}
                     type="button"
@@ -1290,13 +1666,13 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
                 <div>
                   <div className="text-xs font-bold text-slate-300 mb-1.5">Kích thước bàn</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([13, 15, 19] as GomokuBoardSize[]).map((sz) => (
+                  <div className="grid grid-cols-4 gap-1">
+                    {([10, 13, 15, 19] as GomokuBoardSize[]).map((sz) => (
                       <button
                         key={sz}
                         type="button"
                         onClick={() => setOnlineBoardSize(sz)}
-                        className={`py-2 rounded-xl border text-xs font-mono font-extrabold cursor-pointer ${
+                        className={`py-2 rounded-xl border text-[11px] font-mono font-extrabold cursor-pointer ${
                           onlineBoardSize === sz
                             ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                             : 'border-[#1E3A5F] bg-[#071220] text-slate-300'
@@ -1317,10 +1693,11 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                     onChange={(e) => setOnlineBoardTheme(e.target.value as GomokuBoardTheme)}
                     className="w-full px-3 py-2 rounded-xl border border-[#1E3A5F] bg-[#071220] text-xs font-bold text-white"
                   >
-                    <option value="navy">Xanh Navy</option>
-                    <option value="wood">Gỗ cổ điển</option>
-                    <option value="emerald">Ngọc lục bảo</option>
-                    <option value="slate">Đá tối</option>
+                    {GOMOKU_THEMES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.subtitle})
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1766,331 +2143,722 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
         )}
 
         {/* ==================== 8. PLAYING OFFLINE (AI / LOCAL) ==================== */}
-        {screen === 'PLAYING_OFFLINE' && (
-          <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start">
-            <div>
-              <GomokuBoard
-                board={board}
-                boardSize={offlineSize}
-                boardTheme={offlineTheme}
-                currentTurn={currentTurn}
-                interactive={
-                  offlineWinner === null &&
-                  !aiThinking &&
-                  (offlineMode === 'local' || currentTurn === playerAiMark)
-                }
-                lastMove={movesHistory[movesHistory.length - 1] || null}
-                winningLine={winningLine}
-                onCellClick={(r, c) => commitOfflineMove(r, c, currentTurn)}
-              />
-            </div>
+        {screen === 'PLAYING_OFFLINE' &&
+          (() => {
+            const activeThemeCfg = getBoardThemeConfig(settings.boardTheme);
+            const playerXName =
+              offlineMode === 'ai'
+                ? playerAiMark === 'X'
+                  ? settings.playerName
+                  : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+                : 'Người chơi 1';
+            const playerOName =
+              offlineMode === 'ai'
+                ? playerAiMark === 'O'
+                  ? settings.playerName
+                  : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
+                : 'Người chơi 2';
 
-            <aside className="rounded-2xl border border-[#1E3A5F] bg-[#0B192E] p-4 space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold text-sky-300">
-                  {offlineMode === 'ai'
-                    ? `Đấu với AI · ${AI_DIFF_LABELS[aiDifficulty]}`
-                    : 'Hai người cùng thiết bị'}
-                </div>
-                <div className="font-mono text-xs text-slate-400">
-                  Nước {movesHistory.length}
-                </div>
-              </div>
+            const renderOfflinePlayerCard = (mk: GomokuMark, compact = false) => {
+              const name = mk === 'X' ? playerXName : playerOName;
+              const active = offlineWinner === null && currentTurn === mk;
+              const score = offlineSessionScore[mk];
+              const isAiSeat = offlineMode === 'ai' && mk !== playerAiMark;
 
-              {/* Player X & O Turn Cards */}
-              <div className="space-y-2">
-                {(['X', 'O'] as GomokuMark[]).map((mk) => {
-                  const active = offlineWinner === null && currentTurn === mk;
-                  const label =
-                    offlineMode === 'ai'
-                      ? mk === playerAiMark
-                        ? settings.playerName
-                        : `AI (${AI_DIFF_LABELS[aiDifficulty]})`
-                      : mk === 'X'
-                      ? 'Người chơi 1'
-                      : 'Người chơi 2';
-
-                  return (
-                    <div
-                      key={mk}
-                      className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between transition-colors ${
-                        active
-                          ? mk === 'X'
-                            ? 'border-amber-400 bg-amber-400/15'
-                            : 'border-sky-400 bg-sky-400/15'
-                          : 'border-[#1B3558] bg-[#071220]'
-                      }`}
-                    >
+              return (
+                <div
+                  key={mk}
+                  className={`rounded-2xl border transition-colors ${
+                    compact ? 'p-2.5' : 'p-4 space-y-3'
+                  } ${
+                    active
+                      ? mk === 'X'
+                        ? 'border-amber-400 bg-amber-400/10'
+                        : 'border-sky-400 bg-sky-400/10'
+                      : 'border-[#1B3558] bg-[#0B192E]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`${
+                          compact ? 'w-9 h-9' : 'w-11 h-11'
+                        } rounded-xl flex items-center justify-center font-display font-black text-xs shrink-0 border ${
+                          mk === 'X'
+                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                            : 'bg-sky-400/20 border-sky-400/50 text-sky-300'
+                        }`}
+                      >
+                        {isAiSeat ? 'AI' : getInitials(name)}
+                      </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-white truncate">
-                          Quân {mk} · {label}
+                        <div className="flex items-center gap-1.5">
+                          <div className="w-4 h-4 shrink-0">
+                            <PieceRenderer
+                              mark={mk}
+                              theme={activeThemeCfg}
+                              pieceStyle={settings.pieceStyle}
+                              glowEnabled={false}
+                            />
+                          </div>
+                          <span className="text-xs sm:text-sm font-extrabold text-white truncate">
+                            {name}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-slate-400">
-                          {active
-                            ? offlineMode === 'ai' && mk !== playerAiMark
-                              ? 'AI đang tính nước đi...'
+                        <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                          {offlineWinner === mk
+                            ? 'Người thắng ván'
+                            : active
+                            ? isOfflinePaused
+                              ? 'Đang tạm dừng'
+                              : isAiSeat
+                              ? 'AI đang suy nghĩ...'
                               : 'Đang đến lượt'
-                            : 'Đang chờ'}
+                            : 'Đang chờ lượt'}
                         </div>
                       </div>
-                      {active && offlineTurnRemaining !== null && (
-                        <div className="font-mono text-sm font-black tabular-nums text-amber-300">
-                          {offlineTurnRemaining}s
-                        </div>
-                      )}
                     </div>
-                  );
-                })}
-              </div>
 
-              {/* Winner Banner */}
-              {offlineWinner && (
-                <div className="rounded-xl border border-amber-400/50 bg-amber-400/15 p-3.5 space-y-2">
-                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
-                    <Trophy className="w-4 h-4 shrink-0" />
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] font-bold text-slate-400">Điểm</div>
+                      <div className="font-mono text-base sm:text-lg font-black tabular-nums text-white">
+                        {score}
+                      </div>
+                    </div>
+                  </div>
+
+                  {active && offlineTurnRemaining !== null && (
+                    <div
+                      className={`${
+                        compact ? 'mt-2 pt-1.5 border-t border-white/10' : 'pt-2 border-t border-white/10'
+                      } flex items-center justify-between text-xs`}
+                    >
+                      <span className="text-slate-300 flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Thời gian lượt</span>
+                      </span>
+                      <span className="font-mono font-black tabular-nums text-amber-300">
+                        {offlineTurnRemaining}s
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div className="max-w-6xl mx-auto space-y-4">
+                {/* Mobile & Tablet Top Player Strip (above board) */}
+                <div className="grid grid-cols-2 gap-2.5 lg:hidden">
+                  {renderOfflinePlayerCard('X', true)}
+                  {renderOfflinePlayerCard('O', true)}
+                </div>
+
+                {/* Match Status / Opponent Move Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-[#1B3558] bg-[#0B192E] text-xs">
+                  <div className="flex items-center gap-2 text-sky-300 font-bold">
                     <span>
-                      {offlineWinner === 'DRAW'
-                        ? 'Trận đấu hòa!'
-                        : offlineMode === 'ai'
-                        ? offlineWinner === playerAiMark
-                          ? 'Bạn đã chiến thắng!'
-                          : 'AI đã chiến thắng!'
-                        : `Người chơi ${offlineWinner} chiến thắng!`}
+                      {offlineMode === 'ai'
+                        ? `Đấu với AI · ${AI_DIFF_LABELS[aiDifficulty]}`
+                        : 'Hai người cùng thiết bị'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-slate-300">
+                      Nước {movesHistory.length}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-300">
-                    {offlineWinReason === 'timeout'
-                      ? 'Hết thời gian lượt đi.'
-                      : offlineWinReason === 'draw'
-                      ? 'Bàn cờ đã kín không còn ô trống.'
-                      : 'Hoàn thành chuỗi 5 quân liên tiếp.'}
+                  <div className="text-amber-300 font-bold">
+                    {isOfflinePaused && offlineWinner === null
+                      ? 'Đang tạm dừng'
+                      : opponentMoveAlert
+                      ? opponentMoveAlert
+                      : offlineWinner
+                      ? offlineWinner === 'DRAW'
+                        ? 'Kết quả: Hòa cờ'
+                        : `Kết quả: ${offlineWinner} chiến thắng`
+                      : `Lượt hiện tại: Quân ${currentTurn}`}
                   </div>
                 </div>
-              )}
 
-              {/* Controls */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={
-                    offlineWinner !== null ||
-                    aiThinking ||
-                    (offlineMode === 'ai' ? movesHistory.length < 2 : movesHistory.length < 1)
-                  }
-                  onClick={handleOfflineUndo}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-200 cursor-pointer disabled:opacity-40"
-                >
-                  <Undo2 className="w-3.5 h-3.5" />
-                  <span>Đi lại</span>
-                </button>
+                {/* Desktop 3-Column Arena: Left X | Center Board | Right O */}
+                <div className="grid grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)_230px] gap-4 items-start">
+                  <aside className="hidden lg:block space-y-3">
+                    {renderOfflinePlayerCard('X')}
+                    <div className="rounded-2xl border border-[#1B3558] bg-[#0B192E] p-3.5 text-xs space-y-1.5">
+                      <div className="font-bold text-slate-400">Thông tin bàn</div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Kích thước</span>
+                        <span className="font-mono font-bold">
+                          {offlineSize}×{offlineSize}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Giao diện</span>
+                        <span className="font-bold text-sky-300">{activeThemeCfg.subtitle}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Luật</span>
+                        <span className="font-bold">
+                          {offlineWinRule === 'exact5' ? 'Đúng 5 quân' : '5+ quân'}
+                        </span>
+                      </div>
+                    </div>
+                  </aside>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    startOfflineMatch({
-                      mode: offlineMode,
-                      size: offlineSize,
-                      theme: offlineTheme,
-                      winRule: offlineWinRule,
-                      turnLimit: offlineTurnLimit,
-                      diff: aiDifficulty,
-                      humanMark: playerAiMark,
-                    })
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Chơi lại</span>
-                </button>
+                  {/* Center Board + Bottom Controls */}
+                  <div className="space-y-3.5 min-w-0">
+                    <GomokuBoard
+                      board={board}
+                      boardSize={offlineSize}
+                      boardTheme={settings.boardTheme}
+                      pieceStyle={settings.pieceStyle}
+                      currentTurn={currentTurn}
+                      interactive={
+                        offlineWinner === null &&
+                        !aiThinking &&
+                        !isOfflinePaused &&
+                        (offlineMode === 'local' || currentTurn === playerAiMark)
+                      }
+                      lastMove={movesHistory[movesHistory.length - 1] || null}
+                      winningLine={winningLine}
+                      showLastMoveHighlight={settings.showLastMoveHighlight}
+                      glowEffectsEnabled={settings.glowEffectsEnabled}
+                      animationsEnabled={settings.animationsEnabled}
+                      paused={isOfflinePaused && offlineWinner === null}
+                      pauseDescription="Bộ đếm thời gian đã được dừng lại. Bạn có thể chuyển sang làm việc và nhấn Tiếp tục khi quay lại."
+                      onResume={handleResumeOffline}
+                      onRestart={() =>
+                        startOfflineMatch({
+                          mode: offlineMode,
+                          size: offlineSize,
+                          theme: settings.boardTheme,
+                          winRule: offlineWinRule,
+                          turnLimit: offlineTurnLimit,
+                          diff: aiDifficulty,
+                          humanMark: playerAiMark,
+                        })
+                      }
+                      onExitToHub={onExitToHub}
+                      onCellClick={(r, c) => commitOfflineMove(r, c, currentTurn)}
+                    />
+
+                    {/* Winner Banner (when round finished) */}
+                    {offlineWinner && (
+                      <div className="rounded-xl border border-amber-400/50 bg-amber-400/15 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
+                          <Trophy className="w-4 h-4 shrink-0" />
+                          <span>
+                            {offlineWinner === 'DRAW'
+                              ? 'Trận đấu hòa!'
+                              : offlineMode === 'ai'
+                              ? offlineWinner === playerAiMark
+                                ? 'Bạn đã chiến thắng!'
+                                : 'AI đã chiến thắng!'
+                              : `Người chơi ${offlineWinner} chiến thắng!`}
+                          </span>
+                        </div>
+                        <span className="text-xs text-slate-200">
+                          {offlineWinReason === 'timeout'
+                            ? 'Hết thời gian lượt đi'
+                            : offlineWinReason === 'forfeit'
+                            ? 'Một bên đầu hàng'
+                            : offlineWinReason === 'draw'
+                            ? 'Hòa cờ'
+                            : 'Hoàn thành chuỗi 5 quân liên tiếp'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Bottom Action Bar */}
+                    <div className="rounded-2xl border border-[#1E3A5F] bg-[#0B192E] p-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={offlineWinner !== null}
+                        onClick={() =>
+                          isOfflinePaused ? handleResumeOffline() : handlePauseOffline()
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-sky-400/45 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        {isOfflinePaused ? (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isOfflinePaused ? 'Tiếp tục' : 'Tạm dừng'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          startOfflineMatch({
+                            mode: offlineMode,
+                            size: offlineSize,
+                            theme: settings.boardTheme,
+                            winRule: offlineWinRule,
+                            turnLimit: offlineTurnLimit,
+                            diff: aiDifficulty,
+                            humanMark: playerAiMark,
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Chơi lại</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          offlineWinner !== null ||
+                          aiThinking ||
+                          isOfflinePaused ||
+                          (offlineMode === 'ai'
+                            ? movesHistory.length < 2
+                            : movesHistory.length < 1)
+                        }
+                        onClick={handleOfflineUndo}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-200 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" />
+                        <span>Đi lại</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={offlineWinner !== null || isOfflinePaused}
+                        onClick={handleOfflineOfferDraw}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                          confirmDrawPending
+                            ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                            : 'border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-200'
+                        }`}
+                      >
+                        <Handshake className="w-3.5 h-3.5 text-sky-300" />
+                        <span>{confirmDrawPending ? 'Xác nhận hòa?' : 'Xin hòa'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={offlineWinner !== null || isOfflinePaused}
+                        onClick={handleOfflineSurrender}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                          confirmSurrenderPending
+                            ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                            : 'border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/55 text-rose-200'
+                        }`}
+                      >
+                        <Flag className="w-3.5 h-3.5" />
+                        <span>{confirmSurrenderPending ? 'Xác nhận đầu hàng?' : 'Đầu hàng'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBoardSettingsOpen(true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-amber-400/45 bg-amber-400/10 hover:bg-amber-400/20 text-amber-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Palette className="w-3.5 h-3.5" />
+                        <span>Cài đặt</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOfflinePaused(false);
+                          clearGomokuOfflineProgress();
+                          setScreen('HOME');
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-300 cursor-pointer whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Thoát trận</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <aside className="hidden lg:block space-y-3">
+                    {renderOfflinePlayerCard('O')}
+                    <button
+                      type="button"
+                      onClick={() => setBoardSettingsOpen(true)}
+                      className="w-full rounded-2xl border border-[#1B3558] bg-[#0B192E] hover:border-amber-400/60 p-3.5 text-left transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-xs font-extrabold text-amber-300">
+                        <span>Đổi giao diện bàn cờ</span>
+                        <Palette className="w-4 h-4" />
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        8 phong cách &amp; 6 kiểu quân cờ, áp dụng ngay không mất nước đi.
+                      </p>
+                    </button>
+                  </aside>
+                </div>
               </div>
-            </aside>
-          </div>
-        )}
+            );
+          })()}
 
         {/* ==================== 9. PLAYING ONLINE ==================== */}
-        {screen === 'PLAYING_ONLINE' && onlineRoom && (
-          <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
-            <div className="space-y-3">
-              {/* Reconnect / Disconnect Alert if opponent dropped temporarily */}
-              {(() => {
-                const oppMark = yourMark ? oppositeMark(yourMark) : null;
-                const opp = oppMark ? onlineRoom.players[oppMark] : undefined;
-                if (
-                  onlineRoom.status === 'PLAYING' &&
-                  opp &&
-                  opp.connectionStatus === 'disconnected'
-                ) {
-                  return (
+        {screen === 'PLAYING_ONLINE' &&
+          onlineRoom &&
+          (() => {
+            const activeThemeCfg = getBoardThemeConfig(settings.boardTheme);
+            const oppMark = yourMark ? oppositeMark(yourMark) : null;
+            const oppPlayer = oppMark ? onlineRoom.players[oppMark] : undefined;
+
+            const renderOnlinePlayerCard = (mk: GomokuMark, compact = false) => {
+              const p = onlineRoom.players[mk];
+              const isMe = yourMark === mk;
+              const isTurn =
+                onlineRoom.status === 'PLAYING' && onlineRoom.currentTurn === mk;
+              const turnLeftSec =
+                isTurn && onlineRoom.turnDeadlineAt !== null
+                  ? Math.max(
+                      0,
+                      Math.ceil(
+                        (onlineRoom.turnDeadlineAt -
+                          (nowTick + wsSnap.serverOffsetMs)) /
+                          1000
+                      )
+                    )
+                  : null;
+              const score = onlineSessionScore[mk];
+              const displayName = p?.name || 'Đang chờ';
+
+              return (
+                <div
+                  key={mk}
+                  className={`rounded-2xl border transition-colors ${
+                    compact ? 'p-2.5' : 'p-4 space-y-3'
+                  } ${
+                    isTurn
+                      ? mk === 'X'
+                        ? 'border-amber-400 bg-amber-400/10'
+                        : 'border-sky-400 bg-sky-400/10'
+                      : 'border-[#1B3558] bg-[#0B192E]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`${
+                          compact ? 'w-9 h-9' : 'w-11 h-11'
+                        } rounded-xl flex items-center justify-center font-display font-black text-xs shrink-0 border ${
+                          mk === 'X'
+                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                            : 'bg-sky-400/20 border-sky-400/50 text-sky-300'
+                        }`}
+                      >
+                        {getInitials(displayName)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <div className="w-4 h-4 shrink-0">
+                            <PieceRenderer
+                              mark={mk}
+                              theme={activeThemeCfg}
+                              pieceStyle={settings.pieceStyle}
+                              glowEnabled={false}
+                            />
+                          </div>
+                          <span className="text-xs sm:text-sm font-extrabold text-white truncate">
+                            {displayName} {isMe ? '(Bạn)' : ''}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5 truncate">
+                          {p?.machineName && (
+                            <>
+                              <span className="text-sky-300">{p.machineName}</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span
+                            className={
+                              p?.connectionStatus === 'connected'
+                                ? 'text-emerald-400 font-semibold'
+                                : 'text-rose-400 font-semibold'
+                            }
+                          >
+                            {p?.connectionStatus === 'connected'
+                              ? isTurn
+                                ? 'Đang chơi'
+                                : 'Đã kết nối'
+                              : 'Mất kết nối'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] font-bold text-slate-400">Điểm</div>
+                      <div className="font-mono text-base sm:text-lg font-black tabular-nums text-white">
+                        {score}
+                      </div>
+                    </div>
+                  </div>
+
+                  {turnLeftSec !== null && (
+                    <div
+                      className={`${
+                        compact ? 'mt-2 pt-1.5 border-t border-white/10' : 'pt-2 border-t border-white/10'
+                      } flex items-center justify-between text-xs`}
+                    >
+                      <span className="text-slate-300 flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Thời gian lượt</span>
+                      </span>
+                      <span className="font-mono font-black tabular-nums text-amber-300">
+                        {turnLeftSec}s
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div className="max-w-6xl mx-auto space-y-4">
+                {/* Reconnect / Disconnect Alert if opponent dropped temporarily */}
+                {onlineRoom.status === 'PLAYING' &&
+                  oppPlayer &&
+                  oppPlayer.connectionStatus === 'disconnected' && (
                     <div className="rounded-xl border border-amber-400/50 bg-amber-950/50 px-4 py-2.5 text-xs font-bold text-amber-200 flex items-center gap-2">
                       <WifiOff className="w-4 h-4 shrink-0 text-amber-300" />
                       <span>
-                        Đối thủ ({opp.name}) tạm mất kết nối. Bàn cờ được giữ nguyên chờ kết nối
-                        lại...
+                        Đối thủ ({oppPlayer.name}) tạm mất kết nối. Bàn cờ được giữ nguyên chờ kết
+                        nối lại...
                       </span>
                     </div>
-                  );
-                }
-                return null;
-              })()}
+                  )}
 
-              <GomokuBoard
-                board={onlineRoom.board}
-                boardSize={onlineRoom.boardSize}
-                boardTheme={onlineRoom.boardTheme}
-                currentTurn={onlineRoom.currentTurn}
-                interactive={
-                  onlineRoom.status === 'PLAYING' &&
-                  wsSnap.connectionStatus === 'connected' &&
-                  yourMark !== null &&
-                  onlineRoom.currentTurn === yourMark
-                }
-                lastMove={onlineRoom.lastMove}
-                winningLine={onlineRoom.winningLine}
-                onCellClick={(r, c) => {
-                  const sent = gomokuWsClient.placeMove(r, c);
-                  if (sent) {
-                    soundManager.playSelect();
-                  } else {
-                    showBanner('error', 'Mất kết nối tạm thời, đang thử kết nối lại máy chủ...');
-                  }
-                }}
-              />
-            </div>
+                {/* Mobile & Tablet Top Player Strip (above board) */}
+                <div className="grid grid-cols-2 gap-2.5 lg:hidden">
+                  {renderOnlinePlayerCard('X', true)}
+                  {renderOnlinePlayerCard('O', true)}
+                </div>
 
-            <aside className="rounded-2xl border border-[#1E3A5F] bg-[#0B192E] p-4 space-y-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-mono font-black text-amber-300">
-                  Phòng #{onlineRoom.roomId}
-                </span>
-                <span className="font-mono text-slate-400">
-                  Nước {onlineRoom.movesCount}
-                </span>
-              </div>
-
-              {/* Both Players Presence & Turn Cards */}
-              <div className="space-y-2">
-                {(['X', 'O'] as GomokuMark[]).map((mk) => {
-                  const p = onlineRoom.players[mk];
-                  const isMe = yourMark === mk;
-                  const isTurn =
-                    onlineRoom.status === 'PLAYING' && onlineRoom.currentTurn === mk;
-                  const turnLeftSec =
-                    isTurn && onlineRoom.turnDeadlineAt !== null
-                      ? Math.max(
-                          0,
-                          Math.ceil(
-                            (onlineRoom.turnDeadlineAt -
-                              (nowTick + wsSnap.serverOffsetMs)) /
-                              1000
-                          )
-                        )
-                      : null;
-
-                  return (
-                    <div
-                      key={mk}
-                      className={`rounded-xl border px-3.5 py-2.5 transition-colors ${
-                        isTurn
-                          ? mk === 'X'
-                            ? 'border-amber-400 bg-amber-400/15'
-                            : 'border-sky-400 bg-sky-400/15'
-                          : 'border-[#1B3558] bg-[#071220]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-white truncate">
-                            {mk} · {p?.name || 'Đang chờ'} {isMe ? '(Bạn)' : ''}
-                          </div>
-                          <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                            {p?.machineName && (
-                              <>
-                                <span className="text-sky-300">{p.machineName}</span>
-                                <span aria-hidden="true">·</span>
-                              </>
-                            )}
-                            <span
-                              className={
-                                p?.connectionStatus === 'connected'
-                                  ? 'text-emerald-400 font-semibold'
-                                  : 'text-rose-400 font-semibold'
-                              }
-                            >
-                              {p?.connectionStatus === 'connected'
-                                ? isTurn
-                                  ? 'Đang chơi'
-                                  : 'Đã kết nối'
-                                : 'Mất kết nối'}
-                            </span>
-                          </div>
-                        </div>
-
-                        {turnLeftSec !== null && (
-                          <div className="font-mono text-sm font-black tabular-nums text-amber-300 flex items-center gap-1 shrink-0">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>{turnLeftSec}s</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Match Result Box */}
-              {onlineRoom.status === 'FINISHED' && onlineRoom.winner && (
-                <div className="rounded-xl border border-amber-400/50 bg-amber-400/15 p-3.5 space-y-2.5">
-                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
-                    <Trophy className="w-4 h-4 shrink-0" />
-                    <span>
-                      {onlineRoom.winner === 'DRAW'
-                        ? 'Hòa cờ!'
-                        : onlineRoom.winner === yourMark
-                        ? 'Bạn đã chiến thắng!'
-                        : 'Đối thủ đã chiến thắng!'}
+                {/* Match Status / Opponent Move Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-[#1B3558] bg-[#0B192E] text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-black text-amber-300">
+                      Phòng #{onlineRoom.roomId}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-slate-300">
+                      Nước {onlineRoom.movesCount}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-300">
-                    {onlineRoom.winReason === 'timeout'
-                      ? 'Trận đấu kết thúc do hết thời gian lượt đi.'
-                      : onlineRoom.winReason === 'forfeit'
-                      ? 'Trận đấu kết thúc do một bên rời phòng / mất kết nối quá lâu.'
-                      : onlineRoom.winReason === 'draw'
-                      ? 'Toàn bộ bàn cờ đã đầy.'
-                      : `Quân ${onlineRoom.winner} tạo đủ 5 quân liên tiếp!`}
+                  <div className="text-amber-300 font-bold">
+                    {opponentMoveAlert
+                      ? opponentMoveAlert
+                      : onlineRoom.status === 'FINISHED'
+                      ? 'Trận đấu đã kết thúc'
+                      : onlineRoom.currentTurn === yourMark
+                      ? 'Đến lượt của bạn'
+                      : `Đang chờ ${onlineRoom.currentTurn} đánh...`}
+                  </div>
+                </div>
+
+                {/* Desktop 3-Column Arena */}
+                <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)_240px] gap-4 items-start">
+                  <aside className="hidden lg:block space-y-3">
+                    {renderOnlinePlayerCard('X')}
+                    <div className="rounded-2xl border border-[#1B3558] bg-[#0B192E] p-3.5 text-xs space-y-1.5">
+                      <div className="font-bold text-slate-400">Thông tin phòng</div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Mã phòng</span>
+                        <span className="font-mono font-black text-amber-300">
+                          {onlineRoom.roomId}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Bàn cờ</span>
+                        <span className="font-mono font-bold">
+                          {onlineRoom.boardSize}×{onlineRoom.boardSize}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-200">
+                        <span>Giao diện</span>
+                        <span className="font-bold text-sky-300">{activeThemeCfg.subtitle}</span>
+                      </div>
+                    </div>
+                  </aside>
+
+                  {/* Center Board + Bottom Controls */}
+                  <div className="space-y-3.5 min-w-0">
+                    <GomokuBoard
+                      board={onlineRoom.board}
+                      boardSize={onlineRoom.boardSize}
+                      boardTheme={settings.boardTheme}
+                      pieceStyle={settings.pieceStyle}
+                      currentTurn={onlineRoom.currentTurn}
+                      interactive={
+                        onlineRoom.status === 'PLAYING' &&
+                        !isOnlinePaused &&
+                        wsSnap.connectionStatus === 'connected' &&
+                        yourMark !== null &&
+                        onlineRoom.currentTurn === yourMark
+                      }
+                      lastMove={onlineRoom.lastMove}
+                      winningLine={onlineRoom.winningLine}
+                      showLastMoveHighlight={settings.showLastMoveHighlight}
+                      glowEffectsEnabled={settings.glowEffectsEnabled}
+                      animationsEnabled={settings.animationsEnabled}
+                      paused={isOnlinePaused && onlineRoom.status === 'PLAYING'}
+                      pauseDescription="Bàn cờ đang tạm ẩn trên máy bạn để quay lại làm việc. Kết nối phòng vẫn được giữ nguyên (đồng hồ lượt Online tiếp tục chạy trên máy chủ)."
+                      onResume={() => setIsOnlinePaused(false)}
+                      onExitToHub={onExitToHub}
+                      onCellClick={(r, c) => {
+                        const sent = gomokuWsClient.placeMove(r, c);
+                        if (sent) {
+                          soundManager.playSelect();
+                        } else {
+                          showBanner(
+                            'error',
+                            'Mất kết nối tạm thời, đang thử kết nối lại máy chủ...'
+                          );
+                        }
+                      }}
+                    />
+
+                    {/* Match Result Box */}
+                    {onlineRoom.status === 'FINISHED' && onlineRoom.winner && (
+                      <div className="rounded-xl border border-amber-400/50 bg-amber-400/15 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
+                          <Trophy className="w-4 h-4 shrink-0" />
+                          <span>
+                            {onlineRoom.winner === 'DRAW'
+                              ? 'Hòa cờ!'
+                              : onlineRoom.winner === yourMark
+                              ? 'Bạn đã chiến thắng!'
+                              : 'Đối thủ đã chiến thắng!'}
+                          </span>
+                        </div>
+                        <span className="text-xs text-slate-200">
+                          {onlineRoom.winReason === 'timeout'
+                            ? 'Hết thời gian lượt đi'
+                            : onlineRoom.winReason === 'forfeit'
+                            ? 'Một bên rời phòng / đầu hàng'
+                            : onlineRoom.winReason === 'draw'
+                            ? 'Toàn bộ bàn cờ đã đầy'
+                            : `Quân ${onlineRoom.winner} tạo đủ 5 quân liên tiếp`}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Bottom Action Bar */}
+                    <div className="rounded-2xl border border-[#1E3A5F] bg-[#0B192E] p-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={onlineRoom.status !== 'PLAYING'}
+                        onClick={() => setIsOnlinePaused((p) => !p)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-sky-400/45 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        {isOnlinePaused ? (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isOnlinePaused ? 'Tiếp tục' : 'Tạm dừng'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          onlineRoom.status !== 'FINISHED' ||
+                          Boolean(yourMark && onlineRoom.players[yourMark]?.rematchReady)
+                        }
+                        onClick={() => gomokuWsClient.requestRematch()}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>
+                          {yourMark && onlineRoom.players[yourMark]?.rematchReady
+                            ? 'Chờ đối thủ đấu lại...'
+                            : 'Chơi lại'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={onlineRoom.status !== 'PLAYING'}
+                        onClick={() =>
+                          showBanner(
+                            'info',
+                            'Trong trận Online, hệ thống tự xử hòa khi toàn bộ bàn cờ kín ô.'
+                          )
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-200 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <Handshake className="w-3.5 h-3.5 text-sky-300" />
+                        <span>Xin hòa</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={onlineRoom.status !== 'PLAYING'}
+                        onClick={() => {
+                          if (!confirmSurrenderPending) {
+                            setConfirmSurrenderPending(true);
+                            return;
+                          }
+                          setConfirmSurrenderPending(false);
+                          gomokuWsClient.leaveRoom();
+                          setScreen('HOME');
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                          confirmSurrenderPending
+                            ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                            : 'border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/55 text-rose-200'
+                        }`}
+                      >
+                        <Flag className="w-3.5 h-3.5" />
+                        <span>
+                          {confirmSurrenderPending ? 'Xác nhận đầu hàng?' : 'Đầu hàng'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBoardSettingsOpen(true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-amber-400/45 bg-amber-400/10 hover:bg-amber-400/20 text-amber-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Palette className="w-3.5 h-3.5" />
+                        <span>Cài đặt</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          gomokuWsClient.leaveRoom();
+                          setScreen('HOME');
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#071220] hover:bg-[#132948] text-slate-300 cursor-pointer whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Thoát trận</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={Boolean(
-                      yourMark && onlineRoom.players[yourMark]?.rematchReady
-                    )}
-                    onClick={() => gomokuWsClient.requestRematch()}
-                    className="w-full py-2.5 px-3 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer disabled:opacity-60"
-                  >
-                    {yourMark && onlineRoom.players[yourMark]?.rematchReady
-                      ? 'Đã sẵn sàng đấu lại (Chờ đối thủ)...'
-                      : 'Đấu lại ván mới'}
-                  </button>
+                  <aside className="hidden lg:block space-y-3">
+                    {renderOnlinePlayerCard('O')}
+                    <button
+                      type="button"
+                      onClick={() => setBoardSettingsOpen(true)}
+                      className="w-full rounded-2xl border border-[#1B3558] bg-[#0B192E] hover:border-amber-400/60 p-3.5 text-left transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-xs font-extrabold text-amber-300">
+                        <span>Đổi giao diện bàn cờ</span>
+                        <Palette className="w-4 h-4" />
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Đổi theme &amp; quân cờ ngay trong trận Online mà không ảnh hưởng đồng bộ.
+                      </p>
+                    </button>
+                  </aside>
                 </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  gomokuWsClient.leaveRoom();
-                  setScreen('HOME');
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold rounded-xl border border-rose-500/40 bg-rose-950/35 hover:bg-rose-950/65 text-rose-200 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>
-                  {onlineRoom.status === 'PLAYING' ? 'Rời phòng (Xử thua)' : 'Rời phòng'}
-                </span>
-              </button>
-            </aside>
-          </div>
-        )}
+              </div>
+            );
+          })()}
       </div>
 
       {/* Modals */}
@@ -2111,6 +2879,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
+        onOpenBoardAppearance={() => setBoardSettingsOpen(true)}
+      />
+
+      <BoardSettingsModal
+        open={boardSettingsOpen}
+        settings={settings}
+        onClose={() => setBoardSettingsOpen(false)}
+        onApplyBoardAppearance={handleApplyBoardAppearance}
       />
 
       <GomokuSendInviteConfirmModal

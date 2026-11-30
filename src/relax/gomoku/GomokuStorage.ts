@@ -1,5 +1,10 @@
 import { loadGlobalRelaxSettings } from '../GameStorage';
 import {
+  DEFAULT_BOARD_THEME,
+  DEFAULT_PIECE_STYLE,
+  sanitizePieceStyle,
+} from './BoardThemeManager';
+import {
   sanitizeBoardSize,
   sanitizeBoardTheme,
   sanitizeWinRule,
@@ -10,6 +15,7 @@ import type {
   GomokuBoardTheme,
   GomokuMark,
   GomokuMode,
+  GomokuPieceStyle,
   GomokuWinReason,
   GomokuWinRule,
 } from './GomokuTypes';
@@ -17,6 +23,10 @@ import type {
 export interface GomokuSettings {
   boardSize: GomokuBoardSize;
   boardTheme: GomokuBoardTheme;
+  pieceStyle: GomokuPieceStyle;
+  showLastMoveHighlight: boolean;
+  glowEffectsEnabled: boolean;
+  animationsEnabled: boolean;
   winRule: GomokuWinRule;
   turnTimeLimitSec: number | null;
   soundEnabled: boolean;
@@ -59,14 +69,42 @@ export interface GomokuOnlineSession {
   savedAt: number;
 }
 
+export interface GomokuOfflineProgress {
+  mode: 'ai' | 'local';
+  boardSize: GomokuBoardSize;
+  winRule: GomokuWinRule;
+  turnTimeLimitSec: number | null;
+  aiDifficulty: GomokuAiDifficulty;
+  playerAiMark: GomokuMark;
+  board: ('X' | 'O' | null)[][];
+  movesHistory: {
+    row: number;
+    col: number;
+    mark: GomokuMark;
+    moveIndex: number;
+    at: number;
+  }[];
+  currentTurn: GomokuMark;
+  turnRemaining: number | null;
+  elapsedSec: number;
+  sessionScore: { X: number; O: number };
+  paused: boolean;
+  savedAt: number;
+}
+
 const GOMOKU_SETTINGS_KEY = 'relax_games_gomoku_settings_v1';
 const GOMOKU_HISTORY_KEY = 'relax_games_gomoku_history_v1';
 const GOMOKU_PLAYER_ID_KEY = 'relax_gomoku_player_id_v1';
 const GOMOKU_ONLINE_SESSION_KEY = 'relax_gomoku_online_session_v1';
+const GOMOKU_OFFLINE_PROGRESS_KEY = 'relax_gomoku_offline_progress_v1';
 
 export const DEFAULT_GOMOKU_SETTINGS: GomokuSettings = {
   boardSize: 15,
-  boardTheme: 'navy',
+  boardTheme: DEFAULT_BOARD_THEME,
+  pieceStyle: DEFAULT_PIECE_STYLE,
+  showLastMoveHighlight: true,
+  glowEffectsEnabled: true,
+  animationsEnabled: true,
   winRule: 'standard',
   turnTimeLimitSec: 45,
   soundEnabled: true,
@@ -139,6 +177,19 @@ export function loadGomokuSettings(): GomokuSettings {
   return {
     boardSize: sanitizeBoardSize(parsed.boardSize),
     boardTheme: sanitizeBoardTheme(parsed.boardTheme),
+    pieceStyle: sanitizePieceStyle(parsed.pieceStyle),
+    showLastMoveHighlight:
+      typeof parsed.showLastMoveHighlight === 'boolean'
+        ? parsed.showLastMoveHighlight
+        : true,
+    glowEffectsEnabled:
+      typeof parsed.glowEffectsEnabled === 'boolean'
+        ? parsed.glowEffectsEnabled
+        : true,
+    animationsEnabled:
+      typeof parsed.animationsEnabled === 'boolean'
+        ? parsed.animationsEnabled
+        : true,
     winRule: sanitizeWinRule(parsed.winRule),
     turnTimeLimitSec: turnLimit,
     soundEnabled:
@@ -287,5 +338,93 @@ export function clearGomokuOnlineSession(): void {
     sessionStorage.removeItem(GOMOKU_ONLINE_SESSION_KEY);
   } catch {
     // Ignore sessionStorage errors
+  }
+}
+
+export function loadGomokuOfflineProgress(): GomokuOfflineProgress | null {
+  const parsed = safeReadJson<Partial<GomokuOfflineProgress>>(GOMOKU_OFFLINE_PROGRESS_KEY);
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const mode = parsed.mode === 'local' ? 'local' : parsed.mode === 'ai' ? 'ai' : null;
+  if (!mode) return null;
+
+  const boardSize = sanitizeBoardSize(parsed.boardSize);
+  if (
+    !Array.isArray(parsed.board) ||
+    parsed.board.length !== boardSize ||
+    parsed.board.some(
+      (row) =>
+        !Array.isArray(row) ||
+        row.length !== boardSize ||
+        row.some((c) => c !== null && c !== 'X' && c !== 'O')
+    )
+  ) {
+    return null;
+  }
+
+  const movesHistory = Array.isArray(parsed.movesHistory)
+    ? parsed.movesHistory.filter(
+        (m) =>
+          m &&
+          typeof m.row === 'number' &&
+          typeof m.col === 'number' &&
+          (m.mark === 'X' || m.mark === 'O') &&
+          typeof m.moveIndex === 'number'
+      )
+    : [];
+
+  const diff: GomokuAiDifficulty =
+    parsed.aiDifficulty === 'easy' ||
+    parsed.aiDifficulty === 'normal' ||
+    parsed.aiDifficulty === 'hard' ||
+    parsed.aiDifficulty === 'expert'
+      ? parsed.aiDifficulty
+      : 'normal';
+
+  const turnTimeLimitSec =
+    parsed.turnTimeLimitSec === null ||
+    parsed.turnTimeLimitSec === 20 ||
+    parsed.turnTimeLimitSec === 30 ||
+    parsed.turnTimeLimitSec === 45 ||
+    parsed.turnTimeLimitSec === 60
+      ? parsed.turnTimeLimitSec
+      : null;
+
+  return {
+    mode,
+    boardSize,
+    winRule: sanitizeWinRule(parsed.winRule),
+    turnTimeLimitSec,
+    aiDifficulty: diff,
+    playerAiMark: parsed.playerAiMark === 'O' ? 'O' : 'X',
+    board: parsed.board,
+    movesHistory,
+    currentTurn: parsed.currentTurn === 'O' ? 'O' : 'X',
+    turnRemaining:
+      typeof parsed.turnRemaining === 'number' && Number.isFinite(parsed.turnRemaining)
+        ? Math.max(1, Math.round(parsed.turnRemaining))
+        : null,
+    elapsedSec:
+      typeof parsed.elapsedSec === 'number' && Number.isFinite(parsed.elapsedSec)
+        ? Math.max(0, Math.round(parsed.elapsedSec))
+        : 0,
+    sessionScore: {
+      X: Math.max(0, Number(parsed.sessionScore?.X) || 0),
+      O: Math.max(0, Number(parsed.sessionScore?.O) || 0),
+    },
+    paused: Boolean(parsed.paused),
+    savedAt: Number(parsed.savedAt) || Date.now(),
+  };
+}
+
+export function saveGomokuOfflineProgress(progress: GomokuOfflineProgress): void {
+  safeWriteJson(GOMOKU_OFFLINE_PROGRESS_KEY, progress);
+}
+
+export function clearGomokuOfflineProgress(): void {
+  try {
+    localStorage.removeItem(GOMOKU_OFFLINE_PROGRESS_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }

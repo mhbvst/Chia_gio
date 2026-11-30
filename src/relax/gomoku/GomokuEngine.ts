@@ -1,3 +1,7 @@
+import {
+  normalizeBoardThemeId,
+  GOMOKU_THEMES,
+} from './BoardThemeManager';
 import type {
   GomokuBoardSize,
   GomokuBoardTheme,
@@ -7,22 +11,17 @@ import type {
   GomokuWinRule,
 } from './GomokuTypes';
 
-export const VALID_BOARD_SIZES: readonly GomokuBoardSize[] = [13, 15, 19];
-export const VALID_BOARD_THEMES: readonly GomokuBoardTheme[] = [
-  'navy',
-  'wood',
-  'emerald',
-  'slate',
-];
+export const VALID_BOARD_SIZES: readonly GomokuBoardSize[] = [10, 13, 15, 19];
+export const VALID_BOARD_THEMES: readonly GomokuBoardTheme[] = GOMOKU_THEMES.map(
+  (t) => t.id
+);
 
 export function sanitizeBoardSize(val: unknown): GomokuBoardSize {
-  return val === 13 || val === 15 || val === 19 ? val : 15;
+  return val === 10 || val === 13 || val === 15 || val === 19 ? val : 15;
 }
 
 export function sanitizeBoardTheme(val: unknown): GomokuBoardTheme {
-  return val === 'navy' || val === 'wood' || val === 'emerald' || val === 'slate'
-    ? val
-    : 'navy';
+  return normalizeBoardThemeId(val);
 }
 
 export function sanitizeWinRule(val: unknown): GomokuWinRule {
@@ -116,6 +115,14 @@ export function isBoardFull(board: GomokuCell[][]): boolean {
 }
 
 export function getStarPoints(size: GomokuBoardSize): GomokuCoord[] {
+  if (size === 10) {
+    return [
+      { row: 2, col: 2 },
+      { row: 2, col: 7 },
+      { row: 7, col: 2 },
+      { row: 7, col: 7 },
+    ];
+  }
   if (size === 13) {
     return [
       { row: 3, col: 3 },

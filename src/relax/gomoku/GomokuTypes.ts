@@ -1,7 +1,22 @@
 export type GomokuMark = 'X' | 'O';
 export type GomokuCell = GomokuMark | null;
-export type GomokuBoardSize = 13 | 15 | 19;
-export type GomokuBoardTheme = 'navy' | 'wood' | 'emerald' | 'slate';
+export type GomokuBoardSize = 10 | 13 | 15 | 19;
+export type GomokuBoardTheme =
+  | 'classic-wood'
+  | 'modern-dark'
+  | 'premium-marble'
+  | 'classic-paper'
+  | 'neon-cyber'
+  | 'ocean-blue'
+  | 'forest-green'
+  | 'minimal-white';
+export type GomokuPieceStyle =
+  | 'theme'
+  | 'classic-xo'
+  | 'stone-bw'
+  | 'blue-yellow'
+  | 'glow'
+  | 'minimal';
 export type GomokuWinRule = 'standard' | 'exact5';
 export type GomokuMode = 'ai' | 'local' | 'online';
 export type GomokuAiDifficulty = 'easy' | 'normal' | 'hard' | 'expert';
