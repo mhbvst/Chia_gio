@@ -99,6 +99,7 @@ interface GomokuGameProps {
   globalSoundEnabled: boolean;
   isSectionActive?: boolean;
   onSyncGlobalSound: (enabled: boolean) => void;
+  onPauseStateChange?: (paused: boolean) => void;
   onExitToHub: () => void;
   machines?: GomokuMachineOption[];
   currentMachineKey?: string | null;
@@ -163,6 +164,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
   onSyncGlobalSound,
+  onPauseStateChange,
   onExitToHub,
   machines = [],
   currentMachineKey = null,
@@ -435,7 +437,15 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     setIsOfflinePaused(false);
   }, [isOfflinePaused]);
 
-  // Restore saved offline match (including paused state) on mount
+  const isMatchPaused =
+    (screen === 'PLAYING_OFFLINE' && isOfflinePaused && offlineWinner === null) ||
+    (screen === 'PLAYING_ONLINE' && isOnlinePaused && wsSnap.room?.status === 'PLAYING');
+
+  useEffect(() => {
+    onPauseStateChange?.(isMatchPaused);
+  }, [isMatchPaused, onPauseStateChange]);
+
+  // Restore saved offline match only if it was explicitly paused beforehand
   useEffect(() => {
     if (hasHydratedOfflineRef.current) return;
     hasHydratedOfflineRef.current = true;
@@ -443,7 +453,10 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
     const saved = loadGomokuOfflineProgress();
     if (!saved) return;
-    if (saved.movesHistory.length === 0 && !saved.paused) return;
+    if (!saved.paused) {
+      clearGomokuOfflineProgress();
+      return;
+    }
 
     setOfflineMode(saved.mode);
     setOfflineSize(saved.boardSize);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -41,9 +41,10 @@ import {
   DIFFICULTY_TRACK_META,
 } from './DifficultyTrackCatalog';
 
-type HubTab = DifficultyTrackId | 'campaign';
+export type HubTab = DifficultyTrackId | 'campaign';
 
 interface LevelSelectViewProps {
+  requestedTab?: HubTab;
   activePlayContext: PikachuPlayContext;
   activeTrackDifficulty: DifficultyTrackId;
   activeTrackLevelId: number;
@@ -59,6 +60,7 @@ interface LevelSelectViewProps {
 }
 
 export const LevelSelectView: React.FC<LevelSelectViewProps> = ({
+  requestedTab,
   activePlayContext,
   activeTrackDifficulty,
   activeTrackLevelId,
@@ -73,8 +75,14 @@ export const LevelSelectView: React.FC<LevelSelectViewProps> = ({
   onOpenLeaderboard,
 }) => {
   const initialTab: HubTab =
-    activePlayContext === 'campaign' ? 'campaign' : activeTrackDifficulty;
+    requestedTab ?? (activePlayContext === 'campaign' ? 'campaign' : activeTrackDifficulty);
   const [selectedTab, setSelectedTab] = useState<HubTab>(initialTab);
+
+  useEffect(() => {
+    if (requestedTab) {
+      setSelectedTab(requestedTab);
+    }
+  }, [requestedTab]);
 
   const initialChapter = getChapterForLevel(
     Math.min(100, Math.max(1, activeLevelId || campaignProgress.highestUnlockedLevel))

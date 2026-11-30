@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -15,6 +15,7 @@ import { RELAX_GAME_LIBRARY, RelaxGameCatalogItem, RelaxGameId } from './GameLib
 import { soundManager } from './GameSound';
 import {
   loadGlobalRelaxSettings,
+  loadPikachuProgress,
   loadPikachuRecords,
   PikachuRecords,
   saveGlobalRelaxSettings,
@@ -22,7 +23,11 @@ import {
 import { formatDurationMMSS } from './pikachu/GameEngine';
 import { PikachuGame } from './pikachu/PikachuGame';
 import { GomokuGame } from './gomoku/GomokuGame';
-import { GomokuStats, loadGomokuStats } from './gomoku/GomokuStorage';
+import {
+  GomokuStats,
+  loadGomokuOfflineProgress,
+  loadGomokuStats,
+} from './gomoku/GomokuStorage';
 import type { GomokuMachineOption } from './gomoku/GomokuTypes';
 
 const RELAX_ACTIVE_GAME_SESSION_KEY = 'relax_active_game_id';
@@ -133,14 +138,37 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
   onConsumePendingGomokuJoin,
 }) => {
   const [activeGame, setActiveGameState] = useState<RelaxGameId | null>(() => {
+    if (requestedGameId) return requestedGameId;
+    if (pendingGomokuJoinRoomId) return 'caro';
     try {
       const saved = sessionStorage.getItem(RELAX_ACTIVE_GAME_SESSION_KEY);
-      return saved === 'pikachu' || saved === 'caro' ? saved : null;
+      if (saved === 'pikachu') {
+        return loadPikachuProgress()?.paused ? 'pikachu' : null;
+      }
+      if (saved === 'caro') {
+        if (hideWorkNavigation) return 'caro';
+        return loadGomokuOfflineProgress()?.paused ? 'caro' : null;
+      }
+      return null;
     } catch {
       return null;
     }
   });
-  const setActiveGame = (next: RelaxGameId | null) => {
+  const currentGamePausedRef = useRef<boolean>(
+    activeGame === 'pikachu'
+      ? Boolean(loadPikachuProgress()?.paused)
+      : activeGame === 'caro'
+      ? Boolean(loadGomokuOfflineProgress()?.paused)
+      : false
+  );
+  const handlePauseStateChange = useCallback((paused: boolean) => {
+    currentGamePausedRef.current = paused;
+  }, []);
+
+  const setActiveGame = useCallback((next: RelaxGameId | null) => {
+    if (next === null) {
+      currentGamePausedRef.current = false;
+    }
     setActiveGameState(next);
     try {
       if (next) {
@@ -151,7 +179,31 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
     } catch {
       // Ignore sessionStorage errors
     }
-  };
+  }, []);
+
+  const prevIsActiveRef = useRef<boolean>(isActive);
+  useEffect(() => {
+    const wasActive = prevIsActiveRef.current;
+    prevIsActiveRef.current = isActive;
+    if (!wasActive && isActive) {
+      if (
+        activeGame !== null &&
+        !currentGamePausedRef.current &&
+        !requestedGameId &&
+        !pendingGomokuJoinRoomId &&
+        !hideWorkNavigation
+      ) {
+        setActiveGame(null);
+      }
+    }
+  }, [
+    isActive,
+    activeGame,
+    requestedGameId,
+    pendingGomokuJoinRoomId,
+    hideWorkNavigation,
+    setActiveGame,
+  ]);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(
     () => loadGlobalRelaxSettings().soundEnabled
   );
@@ -167,7 +219,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
       setActiveGame(requestedGameId);
       onConsumeRequestedGame?.();
     }
-  }, [requestedGameId, onConsumeRequestedGame]);
+  }, [requestedGameId, onConsumeRequestedGame, setActiveGame]);
 
   useEffect(() => {
     const img = bannerImgRef.current;
@@ -204,6 +256,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
           globalSoundEnabled={soundEnabled}
           isSectionActive={isActive}
           onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
           onExitToHub={() => setActiveGame(null)}
         />
       </div>
@@ -217,6 +270,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
           globalSoundEnabled={soundEnabled}
           isSectionActive={isActive}
           onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
           onExitToHub={() => setActiveGame(null)}
           machines={machines}
           currentMachineKey={currentMachineKey}

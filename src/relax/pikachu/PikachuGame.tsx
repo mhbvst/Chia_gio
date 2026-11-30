@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Flame, Gamepad2, Info, Layers, Shield, Swords, Zap } from 'lucide-react';
+import {
+  ArrowLeft,
+  Compass,
+  Flame,
+  Gamepad2,
+  Info,
+  Layers,
+  Settings,
+  Shield,
+  Swords,
+  Trophy,
+  Zap,
+} from 'lucide-react';
 import {
   addPikachuMatchedPairsStat,
   AllDifficultyTracksProgress,
@@ -72,15 +84,18 @@ import {
   getDifficultyTrackLevelById,
 } from './DifficultyTrackCatalog';
 import { LeaderboardModal } from './LeaderboardModal';
-import { LevelSelectView } from './LevelSelectView';
+import { HubTab, LevelSelectView } from './LevelSelectView';
 import { BoardMovementCue, FloatingScoreItem, PikachuBoard } from './PikachuBoard';
+import { PikachuModeHub } from './PikachuModeHub';
 
 type RoundStatus = 'PLAYING' | 'PAUSED' | 'VICTORY' | 'GAME_OVER';
+type PikachuScreenView = 'HUB' | 'LEVEL_SELECT' | 'PLAYING';
 
 interface PikachuGameProps {
   globalSoundEnabled: boolean;
   isSectionActive?: boolean;
   onSyncGlobalSound: (enabled: boolean) => void;
+  onPauseStateChange?: (paused: boolean) => void;
   onExitToHub: () => void;
 }
 
@@ -93,6 +108,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
   onSyncGlobalSound,
+  onPauseStateChange,
   onExitToHub,
 }) => {
   const initialSettings = useMemo(() => loadPikachuSettings(), []);
@@ -128,7 +144,8 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     Math.min(100, loadPikachuCampaignProgress().highestUnlockedLevel)
   );
   const [survivalStreak, setSurvivalStreak] = useState<number>(1);
-  const [showLevelSelect, setShowLevelSelect] = useState<boolean>(false);
+  const [screenView, setScreenView] = useState<PikachuScreenView>('HUB');
+  const [levelSelectRequestedTab, setLevelSelectRequestedTab] = useState<HubTab>('easy');
 
   // Active round state
   const [level, setLevel] = useState<number>(1);
@@ -245,6 +262,10 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     soundManager.setEnabled(globalSoundEnabled);
   }, [globalSoundEnabled]);
 
+  useEffect(() => {
+    onPauseStateChange?.(screenView === 'PLAYING' && status === 'PAUSED');
+  }, [screenView, status, onPauseStateChange]);
+
   const showNotice = useCallback((text: string) => {
     setNoticeBanner(text);
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
@@ -291,7 +312,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       setTrackDifficulty(targetTrackId);
       setTrackLevelId(cfg.levelId);
       setDifficulty(targetTrackId);
-      setShowLevelSelect(false);
+      setScreenView('PLAYING');
       setLevel(cfg.levelId);
       setBoard(generated);
       setBoardMask(mask);
@@ -364,7 +385,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
 
       setPlayContext('campaign');
       setCampaignLevelId(cfg.levelId);
-      setShowLevelSelect(false);
+      setScreenView('PLAYING');
       setLevel(cfg.levelId);
       setBoard(generated);
       setBoardMask(mask);
@@ -435,7 +456,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
 
       setPlayContext('survival');
       setSurvivalStreak(cfg.stage);
-      setShowLevelSelect(false);
+      setScreenView('PLAYING');
       setLevel(cfg.stage);
       setBoard(generated);
       setBoardMask(mask);
@@ -509,7 +530,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       const shuffles = opts.nextBasic ? 12 : cfg.initialShuffles;
 
       setPlayContext('classic');
-      setShowLevelSelect(false);
+      setScreenView('PLAYING');
       setDifficulty(opts.nextDiff);
       setBasicMode(opts.nextBasic);
       setPortraitBoard(opts.nextPortrait);
@@ -555,7 +576,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     [clearTransientTimers, initialSettings.spritePackId]
   );
 
-  // Initialize from saved progress or current unlocked track level
+  // Initialize: restore ONLY an explicitly paused board, otherwise start on Mode Hub
   useEffect(() => {
     const saved = loadPikachuProgress();
     const hasOnlyValidSprites =
@@ -563,7 +584,12 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       saved.board.length > 0 &&
       saved.board.every((row) => row.every((cell) => cell === null || Boolean(spriteMap[cell])));
 
-    if (saved && hasOnlyValidSprites && countRemainingTiles(saved.board) >= 2) {
+    if (
+      saved &&
+      Boolean(saved.paused) &&
+      hasOnlyValidSprites &&
+      countRemainingTiles(saved.board) >= 2
+    ) {
       const ctx: PikachuPlayContext = saved.playContext ?? 'classic';
       const cfg = PIKACHU_DIFFICULTIES[saved.difficulty] || PIKACHU_DIFFICULTIES.normal;
 
@@ -620,29 +646,22 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       setElapsedSec(saved.elapsedSec);
       setInitialPairs(saved.initialPairs);
       setMatchedPairs(saved.matchedPairs);
-      const wasPaused = Boolean(saved.paused);
-      setStatus(wasPaused ? 'PAUSED' : 'PLAYING');
-      if (!wasPaused) {
-        showNotice('Đã khôi phục ván chơi đang tạm lưu.');
-      }
+      setScreenView('PLAYING');
+      setStatus('PAUSED');
       return;
     }
 
-    if (saved && !hasOnlyValidSprites) {
+    if (saved) {
       clearPikachuProgress();
     }
-
-    const startTrack = initialTrackDiff;
-    const tp = loadAllDifficultyTracksProgress()[startTrack];
-    const startLvl = Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
-    startTrackLevel(startTrack, startLvl);
+    setScreenView('HUB');
     // Only initialize on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Persist in-progress board state whenever core round state updates
   useEffect(() => {
-    if (board.length === 0) return;
+    if (screenView !== 'PLAYING' || board.length === 0) return;
     if (status === 'VICTORY' || status === 'GAME_OVER') {
       clearPikachuProgress();
       return;
@@ -677,6 +696,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       });
     }
   }, [
+    screenView,
     playContext,
     trackDifficulty,
     trackLevelId,
@@ -701,11 +721,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     matchedPairs,
   ]);
 
-  // 1-second timer while playing (pauses cleanly on level select, pause, modals, or inactive section)
+  // 1-second timer while playing (pauses cleanly on hub, level select, pause, modals, or inactive section)
   useEffect(() => {
     if (
       !isSectionActive ||
-      showLevelSelect ||
+      screenView !== 'PLAYING' ||
       status !== 'PLAYING' ||
       settingsOpen ||
       leaderboardOpen ||
@@ -728,7 +748,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isSectionActive, showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
+  }, [isSectionActive, screenView, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -744,7 +764,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     if (!isSectionActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showLevelSelect || settingsOpen || leaderboardOpen || restartConfirmOpen) return;
+      if (screenView !== 'PLAYING' || settingsOpen || leaderboardOpen || restartConfirmOpen) return;
       if (status === 'PLAYING') {
         setStatus('PAUSED');
       } else if (status === 'PAUSED') {
@@ -753,7 +773,7 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isSectionActive, showLevelSelect, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
+  }, [isSectionActive, screenView, status, settingsOpen, leaderboardOpen, restartConfirmOpen]);
 
   const classicGravityMode = useMemo(
     () => getGravityForLevel(level, difficulty, basicMode),
@@ -1394,97 +1414,177 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
     >
       {/* Top Navigation & Mode Bar */}
       <div className="w-full max-w-[920px] mx-auto flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (document.fullscreenElement) {
-              void document.exitFullscreen().catch(() => {});
-            }
-            onExitToHub();
-          }}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Menu Thư giãn</span>
-        </button>
-
-        {/* Quick Mode & Difficulty Switcher */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['easy', 'normal', 'hard'] as DifficultyTrackId[]).map((tid) => {
-            const meta = DIFFICULTY_TRACK_META[tid];
-            const isActive = !showLevelSelect && playContext === 'track' && trackDifficulty === tid;
-            const Icon = tid === 'easy' ? Shield : tid === 'normal' ? Zap : Swords;
-            return (
-              <button
-                key={tid}
-                type="button"
-                onClick={() => {
-                  const tp = tracksProgress[tid];
-                  const nextId = Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
-                  startTrackLevel(tid, nextId);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold rounded-lg border transition-colors cursor-pointer ${
-                  isActive
-                    ? meta.badgeClass
-                    : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{meta.shortLabel}</span>
-              </button>
-            );
-          })}
-
           <button
             type="button"
-            onClick={() => setShowLevelSelect((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold rounded-lg border transition-colors cursor-pointer ${
-              showLevelSelect || playContext === 'campaign'
-                ? 'border-amber-300/60 bg-amber-400/20 text-amber-200 hover:bg-amber-400/30'
-                : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
-            }`}
+            onClick={() => {
+              if (document.fullscreenElement) {
+                void document.exitFullscreen().catch(() => {});
+              }
+              onExitToHub();
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 transition-colors cursor-pointer"
           >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{showLevelSelect ? 'Đang chọn màn' : 'Chọn màn'}</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Menu Thư giãn</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => startSurvivalStage({ stage: 1 })}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-              !showLevelSelect && playContext === 'survival'
-                ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
-                : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5 text-rose-300" />
-            <span>Sinh tồn</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              startClassicRound({
-                nextDiff: difficulty,
-                nextBasic: basicMode,
-                nextPortrait: portraitBoard,
-                nextLevel: 1,
-              })
-            }
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
-              !showLevelSelect && playContext === 'classic'
-                ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
-                : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
-            }`}
-          >
-            <Gamepad2 className="w-3.5 h-3.5 text-sky-300" />
-            <span>Chơi tự do</span>
-          </button>
+          {screenView !== 'HUB' && (
+            <button
+              type="button"
+              onClick={() => setScreenView('HUB')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 transition-colors cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Phương thức chơi</span>
+            </button>
+          )}
         </div>
+
+        {/* Right Quick Controls / Mode Switcher */}
+        {screenView === 'HUB' ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLeaderboardOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-amber-400/35 bg-amber-400/10 hover:bg-amber-400/20 text-amber-200 transition-colors cursor-pointer"
+            >
+              <Trophy className="w-3.5 h-3.5 text-amber-300" />
+              <span>Bảng xếp hạng</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 transition-colors cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5 text-slate-300" />
+              <span>Cài đặt</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['easy', 'normal', 'hard'] as DifficultyTrackId[]).map((tid) => {
+              const meta = DIFFICULTY_TRACK_META[tid];
+              const isActive =
+                screenView === 'PLAYING' && playContext === 'track' && trackDifficulty === tid;
+              const Icon = tid === 'easy' ? Shield : tid === 'normal' ? Zap : Swords;
+              return (
+                <button
+                  key={tid}
+                  type="button"
+                  onClick={() => {
+                    const tp = tracksProgress[tid];
+                    const nextId = Math.min(30, tp.currentLevelId || tp.highestUnlockedLevel);
+                    startTrackLevel(tid, nextId);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold rounded-lg border transition-colors cursor-pointer ${
+                    isActive
+                      ? meta.badgeClass
+                      : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{meta.shortLabel}</span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (screenView === 'LEVEL_SELECT') {
+                  setScreenView(board.length > 0 ? 'PLAYING' : 'HUB');
+                } else {
+                  setLevelSelectRequestedTab(
+                    playContext === 'campaign' ? 'campaign' : trackDifficulty
+                  );
+                  setScreenView('LEVEL_SELECT');
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold rounded-lg border transition-colors cursor-pointer ${
+                screenView === 'LEVEL_SELECT' || playContext === 'campaign'
+                  ? 'border-amber-300/60 bg-amber-400/20 text-amber-200 hover:bg-amber-400/30'
+                  : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{screenView === 'LEVEL_SELECT' ? 'Đang chọn màn' : 'Chọn màn'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => startSurvivalStage({ stage: 1 })}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+                screenView === 'PLAYING' && playContext === 'survival'
+                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                  : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5 text-rose-300" />
+              <span>Sinh tồn</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                startClassicRound({
+                  nextDiff: difficulty,
+                  nextBasic: basicMode,
+                  nextPortrait: portraitBoard,
+                  nextLevel: 1,
+                })
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+                screenView === 'PLAYING' && playContext === 'classic'
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
+                  : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5 text-sky-300" />
+              <span>Chơi tự do</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {showLevelSelect ? (
+      {screenView === 'HUB' ? (
+        <PikachuModeHub
+          tracksProgress={tracksProgress}
+          campaignProgress={campaignProgress}
+          records={records}
+          defaultClassicDifficulty={difficulty}
+          defaultClassicBasicMode={basicMode}
+          defaultClassicPortrait={portraitBoard}
+          onStartTrackLevel={(tid, lvlId) => startTrackLevel(tid, lvlId)}
+          onOpenTrackLevelSelect={(tid) => {
+            setLevelSelectRequestedTab(tid);
+            setScreenView('LEVEL_SELECT');
+          }}
+          onStartCampaignLevel={(lvlId) => startCampaignLevel(lvlId)}
+          onOpenCampaignLevelSelect={() => {
+            setLevelSelectRequestedTab('campaign');
+            setScreenView('LEVEL_SELECT');
+          }}
+          onStartSurvival={() => startSurvivalStage({ stage: 1 })}
+          onStartClassicFreePlay={(opts) => {
+            savePikachuSettings({
+              difficulty: opts.difficulty,
+              basicMode: opts.basicMode,
+              soundEnabled,
+              spritePackId: initialSettings.spritePackId,
+            });
+            startClassicRound({
+              nextDiff: opts.difficulty,
+              nextBasic: opts.basicMode,
+              nextPortrait: opts.portraitBoard,
+              nextLevel: 1,
+            });
+          }}
+          onOpenLeaderboard={() => setLeaderboardOpen(true)}
+        />
+      ) : screenView === 'LEVEL_SELECT' ? (
         <LevelSelectView
+          requestedTab={levelSelectRequestedTab}
           activePlayContext={playContext}
           activeTrackDifficulty={trackDifficulty}
           activeTrackLevelId={trackLevelId}
@@ -1586,7 +1686,12 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
             onHint={handleHint}
             onToggleBasicMode={handleToggleBasicMode}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenLevelSelect={() => setShowLevelSelect(true)}
+            onOpenLevelSelect={() => {
+              setLevelSelectRequestedTab(
+                playContext === 'campaign' ? 'campaign' : trackDifficulty
+              );
+              setScreenView('LEVEL_SELECT');
+            }}
             onTogglePause={() => setStatus((s) => (s === 'PAUSED' ? 'PLAYING' : 'PAUSED'))}
             onRestart={requestRestart}
             onToggleFullscreen={handleToggleFullscreen}
@@ -1711,8 +1816,11 @@ export const PikachuGame: React.FC<PikachuGameProps> = ({
           }}
           onRestart={restartCurrentContext}
           onOpenLevelSelect={() => {
+            setLevelSelectRequestedTab(
+              playContext === 'campaign' ? 'campaign' : trackDifficulty
+            );
             setStatus('PLAYING');
-            setShowLevelSelect(true);
+            setScreenView('LEVEL_SELECT');
           }}
           onExitToHub={onExitToHub}
         />
