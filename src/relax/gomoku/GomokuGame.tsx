@@ -134,6 +134,31 @@ function getInitials(name: string): string {
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
 
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export const GomokuGame: React.FC<GomokuGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
@@ -860,10 +885,21 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     [machines, lockedMachineKey, currentMachineKey]
   );
 
-  // Default target machine to the other workstation when creating an online room
+  const hasInitializedInviteTargetRef = useRef<boolean>(false);
+
+  // Initialize default invite target once when entering ONLINE_HUB without overriding explicit '' ("Chỉ tạo mã phòng")
   useEffect(() => {
-    if (screen === 'ONLINE_HUB' && !targetInviteMachineKey && otherMachines.length > 0) {
+    if (screen !== 'ONLINE_HUB') return;
+    if (!hasInitializedInviteTargetRef.current && otherMachines.length > 0) {
+      hasInitializedInviteTargetRef.current = true;
       setTargetInviteMachineKey(otherMachines[0].key);
+      return;
+    }
+    if (
+      targetInviteMachineKey !== '' &&
+      !otherMachines.some((m) => m.key === targetInviteMachineKey)
+    ) {
+      setTargetInviteMachineKey(otherMachines[0]?.key || '');
     }
   }, [screen, targetInviteMachineKey, otherMachines]);
 
@@ -1779,7 +1815,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                 <span>
                   {targetMachineObj
                     ? `Tạo phòng & Mời ${targetMachineObj.name}`
-                    : 'Tạo phòng chơi ngay'}
+                    : 'Tạo mã phòng chơi ngay'}
                 </span>
               </button>
             </div>
@@ -1808,6 +1844,12 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                       onChange={(e) =>
                         setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
                       }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && joinCodeInput.trim() && !joinInspectLoading) {
+                          e.preventDefault();
+                          void handleInspectJoinCode(joinCodeInput);
+                        }
+                      }}
                       placeholder="VD: AB48K2"
                       className="flex-1 px-4 py-2.5 rounded-xl border border-[#24436D] bg-[#071220] font-mono text-base font-extrabold tracking-widest text-amber-300 uppercase focus:outline-none focus:border-amber-400"
                     />
@@ -2060,9 +2102,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(onlineRoom.roomId);
-                    setCopiedCode(true);
-                    setTimeout(() => setCopiedCode(false), 1800);
+                    void copyTextSafely(onlineRoom.roomId).then((ok) => {
+                      if (ok) {
+                        setCopiedCode(true);
+                        setTimeout(() => setCopiedCode(false), 1800);
+                      } else {
+                        showBanner('info', `Mã phòng của bạn: ${onlineRoom.roomId}`);
+                      }
+                    });
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#0F2038] hover:bg-[#173154] text-white cursor-pointer"
                 >
@@ -2079,9 +2126,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                   onClick={() => {
                     const url = new URL(window.location.href);
                     url.searchParams.set('gomokuRoom', onlineRoom.roomId);
-                    void navigator.clipboard?.writeText(url.toString());
-                    setCopiedLink(true);
-                    setTimeout(() => setCopiedLink(false), 1800);
+                    void copyTextSafely(url.toString()).then((ok) => {
+                      if (ok) {
+                        setCopiedLink(true);
+                        setTimeout(() => setCopiedLink(false), 1800);
+                      } else {
+                        showBanner('info', `Link mời: ${url.toString()}`);
+                      }
+                    });
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border border-[#1E3A5F] bg-[#0F2038] hover:bg-[#173154] text-sky-200 cursor-pointer"
                 >
@@ -2093,6 +2145,11 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                   <span>{copiedLink ? 'Đã sao chép link' : 'Sao chép link mời'}</span>
                 </button>
               </div>
+              {!onlineRoom.targetMachineName && (
+                <p className="text-[11px] text-slate-400">
+                  Gửi mã phòng hoặc link mời cho bạn bè để mở trực tiếp phòng đấu này trên máy khác.
+                </p>
+              )}
             </div>
 
             {/* Room Metadata */}
@@ -2117,11 +2174,18 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                     : 'Không giới hạn'}
                 </span>
               </div>
-              {onlineRoom.targetMachineName && (
+              {onlineRoom.targetMachineName ? (
                 <div className="flex justify-between">
                   <span className="text-slate-400">Đã gửi thông báo tới</span>
                   <span className="font-bold text-emerald-300">
                     Máy {onlineRoom.targetMachineName}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Hình thức mời</span>
+                  <span className="font-bold text-sky-300">
+                    Tự chia sẻ mã phòng / link mời
                   </span>
                 </div>
               )}
