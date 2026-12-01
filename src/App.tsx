@@ -216,21 +216,32 @@ function persistDisplaySettings(settings: TableDisplaySettings): void {
 
 const INVITE_GUEST_SESSION_KEY = 'relax_gomoku_invite_only_session_v1';
 
-function readInitialInviteContext(): { isInviteGuest: boolean; roomCode: string | null } {
+function readInitialInviteContext(): {
+  isInviteGuest: boolean;
+  gameId: RelaxGameId | null;
+  roomCode: string | null;
+} {
   try {
     const url = new URL(window.location.href);
-    const rawCode = (url.searchParams.get('gomokuRoom') || '').trim().toUpperCase();
-    if (/^[A-Z0-9]{4,12}$/.test(rawCode)) {
+    const rawGomoku = (url.searchParams.get('gomokuRoom') || '').trim().toUpperCase();
+    if (/^[A-Z0-9]{4,12}$/.test(rawGomoku)) {
       sessionStorage.setItem(INVITE_GUEST_SESSION_KEY, '1');
       sessionStorage.setItem('relax_active_game_id', 'caro');
-      return { isInviteGuest: true, roomCode: rawCode };
+      return { isInviteGuest: true, gameId: 'caro', roomCode: rawGomoku };
+    }
+    const rawXiangqi = (url.searchParams.get('xiangqiRoom') || '').trim().toUpperCase();
+    if (/^[A-Z0-9]{4,12}$/.test(rawXiangqi)) {
+      sessionStorage.setItem(INVITE_GUEST_SESSION_KEY, '1');
+      sessionStorage.setItem('relax_active_game_id', 'xiangqi');
+      return { isInviteGuest: true, gameId: 'xiangqi', roomCode: rawXiangqi };
     }
     return {
       isInviteGuest: sessionStorage.getItem(INVITE_GUEST_SESSION_KEY) === '1',
+      gameId: null,
       roomCode: null,
     };
   } catch {
-    return { isInviteGuest: false, roomCode: null };
+    return { isInviteGuest: false, gameId: null, roomCode: null };
   }
 }
 
@@ -255,10 +266,13 @@ export default function App() {
   );
   const [relaxMounted, setRelaxMounted] = useState(() => initialInviteCtx.isInviteGuest);
   const [requestedRelaxGame, setRequestedRelaxGame] = useState<RelaxGameId | null>(() =>
-    initialInviteCtx.roomCode ? 'caro' : null
+    initialInviteCtx.gameId
   );
-  const [pendingGomokuJoinRoomId, setPendingGomokuJoinRoomId] = useState<string | null>(
-    () => initialInviteCtx.roomCode
+  const [pendingGomokuJoinRoomId, setPendingGomokuJoinRoomId] = useState<string | null>(() =>
+    initialInviteCtx.gameId === 'caro' ? initialInviteCtx.roomCode : null
+  );
+  const [pendingXiangqiJoinRoomId, setPendingXiangqiJoinRoomId] = useState<string | null>(() =>
+    initialInviteCtx.gameId === 'xiangqi' ? initialInviteCtx.roomCode : null
   );
   const [incomingGomokuInvite, setIncomingGomokuInvite] = useState<GomokuMachineInvite | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
@@ -659,20 +673,31 @@ export default function App() {
     });
   }, [isInviteGuestMode, lockedMachine, relaxMounted, dynamicMachineMap]);
 
-  // Clean up ?gomokuRoom query parameter after reading it & set standalone title for invite guests
+  // Clean up ?gomokuRoom / ?xiangqiRoom query parameter after reading it & set standalone title for invite guests
   useEffect(() => {
     if (!isInviteGuestMode) return;
     try {
-      document.title = 'Gomoku Classic – Cờ Caro Online Battle';
+      document.title =
+        initialInviteCtx.gameId === 'xiangqi'
+          ? 'Cờ Tướng – Chinese Chess Online'
+          : 'Gomoku Classic – Cờ Caro Online Battle';
       const url = new URL(window.location.href);
+      let changed = false;
       if (url.searchParams.has('gomokuRoom')) {
         url.searchParams.delete('gomokuRoom');
+        changed = true;
+      }
+      if (url.searchParams.has('xiangqiRoom')) {
+        url.searchParams.delete('xiangqiRoom');
+        changed = true;
+      }
+      if (changed) {
         window.history.replaceState({}, '', url.toString());
       }
     } catch {
       // Ignore URL parse issues
     }
-  }, [isInviteGuestMode]);
+  }, [isInviteGuestMode, initialInviteCtx.gameId]);
 
   const checkedCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1822,6 +1847,8 @@ export default function App() {
                 onConsumeRequestedGame={() => setRequestedRelaxGame(null)}
                 pendingGomokuJoinRoomId={pendingGomokuJoinRoomId}
                 onConsumePendingGomokuJoin={() => setPendingGomokuJoinRoomId(null)}
+                pendingXiangqiJoinRoomId={pendingXiangqiJoinRoomId}
+                onConsumePendingXiangqiJoin={() => setPendingXiangqiJoinRoomId(null)}
               />
             </div>
           )}

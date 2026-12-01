@@ -2,11 +2,17 @@ import pikachuCoverWebp from '../assets/images/relax_pikachu_cover_1795777279234
 import pikachuCoverMobileWebp from '../assets/images/relax_pikachu_cover_1795777279234_600w.webp';
 import pikachuCoverLqip from '../assets/images/relax_pikachu_cover_1795777279234_lqip.webp?inline';
 import gomokuCoverImg from '../assets/images/gomoku_battle_cover_1795964961868.jpg';
+import minesweeperCoverImg from '../assets/images/minesweeper_classic_cover_1796042712940.jpg';
+import sudokuCoverImg from '../assets/images/sudoku_classic_cover_1796044992908.jpg';
+import xiangqiCoverImg from '../assets/images/xiangqi_chinese_chess_cover_1796136556683.jpg';
+import solitaireCoverImg from '../assets/images/solitaire_classic_cover_1796137859009.jpg';
 
 export type RelaxGameId =
   | 'pikachu'
   | 'sudoku'
   | 'minesweeper'
+  | 'xiangqi'
+  | 'solitaire'
   | '2048'
   | 'caro'
   | 'memory'
@@ -54,12 +60,13 @@ export const RELAX_GAME_LIBRARY: RelaxGameCatalogItem[] = [
   {
     id: 'minesweeper',
     title: 'Minesweeper – Dò Mìn',
-    subtitle: 'Kinh điển văn phòng',
+    subtitle: 'Chiến thuật dò mìn cổ điển',
     description:
       'Phân tích gợi ý số lượng để mở toàn bộ ô an toàn và cắm cờ chính xác các vị trí có mìn.',
     genre: 'Chiến thuật · Logic',
-    status: 'coming_soon',
-    accentHex: '#94A3B8',
+    status: 'available',
+    coverImage: minesweeperCoverImg,
+    accentHex: '#38BDF8',
   },
   {
     id: '2048',
@@ -74,12 +81,35 @@ export const RELAX_GAME_LIBRARY: RelaxGameCatalogItem[] = [
   {
     id: 'sudoku',
     title: 'Sudoku Cổ Điển',
-    subtitle: 'Luyện tư duy logic',
+    subtitle: 'Sudoku Classic – Brain Puzzle',
     description:
-      'Điền số từ 1 đến 9 vào lưới 9×9 sao cho mỗi hàng, cột và ô vuông con không trùng lặp.',
-    genre: 'Logic · Trí tuệ',
-    status: 'coming_soon',
+      'Thử thách khả năng tư duy và suy luận bằng cách điền các con số từ 1 đến 9 vào bảng Sudoku mà không trùng hàng, cột và vùng 3x3.',
+    genre: 'Trí tuệ · Logic',
+    status: 'available',
+    coverImage: sudokuCoverImg,
     accentHex: '#38BDF8',
+  },
+  {
+    id: 'xiangqi',
+    title: 'Cờ Tướng – Chinese Chess',
+    subtitle: 'Chinese Chess – Cờ Tướng Online',
+    description:
+      'Thử thách tư duy chiến thuật, điều binh khiển tướng và đánh bại đối thủ trong những ván cờ tướng hấp dẫn.',
+    genre: 'Chiến thuật · Trí tuệ',
+    status: 'available',
+    coverImage: xiangqiCoverImg,
+    accentHex: '#F59E0B',
+  },
+  {
+    id: 'solitaire',
+    title: 'Solitaire Classic',
+    subtitle: 'Solitaire Classic – The Card Puzzle',
+    description:
+      'Trải nghiệm trò chơi xếp bài kinh điển, sắp xếp 52 lá bài theo chất và thứ tự từ Át đến K.',
+    genre: 'Trí tuệ · Giải trí',
+    status: 'available',
+    coverImage: solitaireCoverImg,
+    accentHex: '#10B981',
   },
   {
     id: 'memory',

@@ -29,6 +29,25 @@ import {
   loadGomokuStats,
 } from './gomoku/GomokuStorage';
 import type { GomokuMachineOption } from './gomoku/GomokuTypes';
+import { MinesweeperGame } from './minesweeper/MinesweeperGame';
+import {
+  loadMinesweeperProgress,
+  loadMinesweeperStats,
+} from './minesweeper/MinesweeperStorage';
+import type { MinesweeperStats } from './minesweeper/MinesweeperTypes';
+import { SudokuGame } from './sudoku/SudokuGame';
+import { loadSudokuProgress, loadSudokuStats } from './sudoku/SudokuStorage';
+import type { SudokuStats } from './sudoku/SudokuTypes';
+import { XiangqiGame } from './xiangqi/XiangqiGame';
+import {
+  loadXiangqiOfflineProgress,
+  loadXiangqiOnlineSession,
+  loadXiangqiStats,
+} from './xiangqi/XiangqiStorage';
+import type { XiangqiStats } from './xiangqi/XiangqiTypes';
+import { SolitaireGame } from './solitaire/SolitaireGame';
+import { loadSolitaireProgress, loadSolitaireStats } from './solitaire/SolitaireStorage';
+import type { SolitaireStats } from './solitaire/SolitaireTypes';
 
 const RELAX_ACTIVE_GAME_SESSION_KEY = 'relax_active_game_id';
 
@@ -44,6 +63,8 @@ interface RelaxMenuProps {
   onConsumeRequestedGame?: () => void;
   pendingGomokuJoinRoomId?: string | null;
   onConsumePendingGomokuJoin?: () => void;
+  pendingXiangqiJoinRoomId?: string | null;
+  onConsumePendingXiangqiJoin?: () => void;
 }
 
 function renderUpcomingArtwork(item: RelaxGameCatalogItem): React.ReactNode {
@@ -136,10 +157,13 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
   onConsumeRequestedGame,
   pendingGomokuJoinRoomId = null,
   onConsumePendingGomokuJoin,
+  pendingXiangqiJoinRoomId = null,
+  onConsumePendingXiangqiJoin,
 }) => {
   const [activeGame, setActiveGameState] = useState<RelaxGameId | null>(() => {
     if (requestedGameId) return requestedGameId;
     if (pendingGomokuJoinRoomId) return 'caro';
+    if (pendingXiangqiJoinRoomId) return 'xiangqi';
     try {
       const saved = sessionStorage.getItem(RELAX_ACTIVE_GAME_SESSION_KEY);
       if (saved === 'pikachu') {
@@ -148,6 +172,19 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
       if (saved === 'caro') {
         if (hideWorkNavigation) return 'caro';
         return loadGomokuOfflineProgress()?.paused ? 'caro' : null;
+      }
+      if (saved === 'minesweeper') {
+        return loadMinesweeperProgress()?.paused ? 'minesweeper' : null;
+      }
+      if (saved === 'sudoku') {
+        return loadSudokuProgress()?.paused ? 'sudoku' : null;
+      }
+      if (saved === 'xiangqi') {
+        if (hideWorkNavigation || loadXiangqiOnlineSession()) return 'xiangqi';
+        return loadXiangqiOfflineProgress()?.paused ? 'xiangqi' : null;
+      }
+      if (saved === 'solitaire') {
+        return loadSolitaireProgress()?.paused ? 'solitaire' : null;
       }
       return null;
     } catch {
@@ -159,6 +196,14 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
       ? Boolean(loadPikachuProgress()?.paused)
       : activeGame === 'caro'
       ? Boolean(loadGomokuOfflineProgress()?.paused)
+      : activeGame === 'minesweeper'
+      ? Boolean(loadMinesweeperProgress()?.paused)
+      : activeGame === 'sudoku'
+      ? Boolean(loadSudokuProgress()?.paused)
+      : activeGame === 'xiangqi'
+      ? Boolean(loadXiangqiOfflineProgress()?.paused || loadXiangqiOnlineSession())
+      : activeGame === 'solitaire'
+      ? Boolean(loadSolitaireProgress()?.paused)
       : false
   );
   const handlePauseStateChange = useCallback((paused: boolean) => {
@@ -191,6 +236,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
         !currentGamePausedRef.current &&
         !requestedGameId &&
         !pendingGomokuJoinRoomId &&
+        !pendingXiangqiJoinRoomId &&
         !hideWorkNavigation
       ) {
         setActiveGame(null);
@@ -201,6 +247,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
     activeGame,
     requestedGameId,
     pendingGomokuJoinRoomId,
+    pendingXiangqiJoinRoomId,
     hideWorkNavigation,
     setActiveGame,
   ]);
@@ -209,6 +256,14 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
   );
   const [records, setRecords] = useState<PikachuRecords>(() => loadPikachuRecords());
   const [gomokuStats, setGomokuStats] = useState<GomokuStats>(() => loadGomokuStats());
+  const [minesweeperStats, setMinesweeperStats] = useState<MinesweeperStats>(() =>
+    loadMinesweeperStats()
+  );
+  const [sudokuStats, setSudokuStats] = useState<SudokuStats>(() => loadSudokuStats());
+  const [xiangqiStats, setXiangqiStats] = useState<XiangqiStats>(() => loadXiangqiStats());
+  const [solitaireStats, setSolitaireStats] = useState<SolitaireStats>(() =>
+    loadSolitaireStats()
+  );
   const [bannerImgError, setBannerImgError] = useState(false);
   const [bannerLoaded, setBannerLoaded] = useState(false);
   const [coverLoadedMap, setCoverLoadedMap] = useState<Record<string, boolean>>({});
@@ -237,6 +292,10 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
     if (activeGame === null) {
       setRecords(loadPikachuRecords());
       setGomokuStats(loadGomokuStats());
+      setMinesweeperStats(loadMinesweeperStats());
+      setSudokuStats(loadSudokuStats());
+      setXiangqiStats(loadXiangqiStats());
+      setSolitaireStats(loadSolitaireStats());
     }
   }, [activeGame]);
 
@@ -282,6 +341,67 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
       </div>
     );
   }
+
+  if (activeGame === 'minesweeper') {
+    return (
+      <div className="max-w-[1360px] mx-auto">
+        <MinesweeperGame
+          globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
+          onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
+          onExitToHub={() => setActiveGame(null)}
+        />
+      </div>
+    );
+  }
+
+  if (activeGame === 'sudoku') {
+    return (
+      <div className="max-w-[1360px] mx-auto">
+        <SudokuGame
+          globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
+          onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
+          onExitToHub={() => setActiveGame(null)}
+        />
+      </div>
+    );
+  }
+
+  if (activeGame === 'xiangqi') {
+    return (
+      <div className="max-w-[1360px] mx-auto">
+        <XiangqiGame
+          globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
+          onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
+          onExitToHub={() => setActiveGame(null)}
+          pendingJoinRoomId={pendingXiangqiJoinRoomId}
+          onConsumePendingJoinRoom={onConsumePendingXiangqiJoin}
+        />
+      </div>
+    );
+  }
+
+  if (activeGame === 'solitaire') {
+    return (
+      <div className="max-w-[1360px] mx-auto">
+        <SolitaireGame
+          globalSoundEnabled={soundEnabled}
+          isSectionActive={isActive}
+          onSyncGlobalSound={(next) => setSoundEnabled(next)}
+          onPauseStateChange={handlePauseStateChange}
+          onExitToHub={() => setActiveGame(null)}
+        />
+      </div>
+    );
+  }
+
+  const availableGamesCount = RELAX_GAME_LIBRARY.filter((g) => g.status === 'available').length;
+  const upcomingGamesCount = RELAX_GAME_LIBRARY.length - availableGamesCount;
 
   return (
     <div className="max-w-[1360px] mx-auto space-y-5">
@@ -439,7 +559,7 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
             Kho trò chơi giải trí
           </h3>
           <span className="text-xs font-semibold text-[#334155] dark:text-slate-400">
-            2 trò chơi đang sẵn sàng · 6 trò chơi đang phát triển thêm
+            {availableGamesCount} trò chơi đang sẵn sàng · {upcomingGamesCount} trò chơi đang phát triển thêm
           </span>
         </div>
 
@@ -546,6 +666,54 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
                       </span>
                       <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                         Online: {gomokuStats.onlineWins}
+                      </span>
+                    </div>
+                  )}
+
+                  {isAvailable && game.id === 'minesweeper' && minesweeperStats.totalPlayed > 0 && (
+                    <div className="mt-3 pt-2.5 border-t border-[#E2EAF2] dark:border-slate-800 flex items-center justify-between text-[11px] font-mono font-bold tabular-nums text-[#334155] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Thắng: {minesweeperStats.totalWins}/{minesweeperStats.totalPlayed}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                        Điểm cao: {minesweeperStats.bestScore.toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                  )}
+
+                  {isAvailable && game.id === 'sudoku' && sudokuStats.totalPlayed > 0 && (
+                    <div className="mt-3 pt-2.5 border-t border-[#E2EAF2] dark:border-slate-800 flex items-center justify-between text-[11px] font-mono font-bold tabular-nums text-[#334155] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Hoàn thành: {sudokuStats.totalCompleted}/{sudokuStats.totalPlayed}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                        Điểm cao: {sudokuStats.bestScore.toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                  )}
+
+                  {isAvailable && game.id === 'xiangqi' && (xiangqiStats.totalPlayed > 0 || xiangqiStats.elo !== 1200) && (
+                    <div className="mt-3 pt-2.5 border-t border-[#E2EAF2] dark:border-slate-800 flex items-center justify-between text-[11px] font-mono font-bold tabular-nums text-[#334155] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Thắng: {xiangqiStats.wins}/{xiangqiStats.totalPlayed}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                        {xiangqiStats.elo} ELO
+                      </span>
+                    </div>
+                  )}
+
+                  {isAvailable && game.id === 'solitaire' && solitaireStats.totalPlayed > 0 && (
+                    <div className="mt-3 pt-2.5 border-t border-[#E2EAF2] dark:border-slate-800 flex items-center justify-between text-[11px] font-mono font-bold tabular-nums text-[#334155] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Thắng: {solitaireStats.totalWins}/{solitaireStats.totalPlayed}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                        Điểm cao: {solitaireStats.bestScore.toLocaleString('vi-VN')}
                       </span>
                     </div>
                   )}

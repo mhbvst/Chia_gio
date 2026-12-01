@@ -27,6 +27,7 @@ import {
   writeSettingsRecord,
 } from './src/server/storage';
 import { createGomokuManager } from './src/server/gomokuServer';
+import { createXiangqiManager } from './src/server/xiangqiServer';
 
 dotenv.config();
 
@@ -632,6 +633,7 @@ async function startServer() {
   });
 
   const gomokuManager = createGomokuManager(app);
+  const xiangqiManager = createXiangqiManager(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -652,6 +654,7 @@ async function startServer() {
     console.log(`Hospital Pro X-Ray Scheduler listening on port ${PORT}`);
   });
   gomokuManager.attachWebSocket(server);
+  xiangqiManager.attachWebSocket(server);
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {

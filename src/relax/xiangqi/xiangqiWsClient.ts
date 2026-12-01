@@ -1,0 +1,594 @@
+import {
+  clearXiangqiOnlineSession,
+  getOrCreateXiangqiPlayerId,
+  loadXiangqiOnlineSession,
+  saveXiangqiOnlineSession,
+} from './XiangqiStorage';
+import type {
+  XiangqiColor,
+  XiangqiConnectionStatus,
+  XiangqiCoord,
+  XiangqiLeaderboardEntry,
+  XiangqiOnlineRoomState,
+  XiangqiRoomSummary,
+  XiangqiRulePreset,
+  XiangqiTimeConfig,
+  XiangqiTournament,
+  XiangqiTournamentFormat,
+} from './XiangqiTypes';
+
+export interface XiangqiClientSnapshot {
+  connectionStatus: XiangqiConnectionStatus;
+  room: XiangqiOnlineRoomState | null;
+  yourColor: XiangqiColor | null;
+  seatToken: string | null;
+  playerId: string;
+  searchingQuickMatch: boolean;
+  tournaments: XiangqiTournament[];
+  serverOffsetMs: number;
+  lastError: { id: number; message: string; code?: string } | null;
+  lastNotice: { id: number; message: string } | null;
+}
+
+type Listener = (snap: XiangqiClientSnapshot) => void;
+
+class XiangqiWsClient {
+  private ws: WebSocket | null = null;
+  private listeners = new Set<Listener>();
+  private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private manuallyClosed = false;
+  private msgSeq = 1;
+  private pendingOutboundQueue: Record<string, unknown>[] = [];
+  private presence: { playerName: string; elo: number } = {
+    playerName: 'Kỹ thuật viên',
+    elo: 1200,
+  };
+
+  private snapshot: XiangqiClientSnapshot = {
+    connectionStatus: 'disconnected',
+    room: null,
+    yourColor: null,
+    seatToken: null,
+    playerId: getOrCreateXiangqiPlayerId(),
+    searchingQuickMatch: false,
+    tournaments: [],
+    serverOffsetMs: 0,
+    lastError: null,
+    lastNotice: null,
+  };
+
+  constructor() {
+    const saved = loadXiangqiOnlineSession();
+    if (saved) {
+      this.snapshot.yourColor = saved.color;
+      this.snapshot.seatToken = saved.seatToken;
+      this.snapshot.playerId = saved.playerId;
+    }
+  }
+
+  public getSnapshot(): XiangqiClientSnapshot {
+    return this.snapshot;
+  }
+
+  public subscribe(fn: Listener): () => void {
+    this.listeners.add(fn);
+    fn(this.snapshot);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit() {
+    for (const fn of this.listeners) fn(this.snapshot);
+  }
+
+  private updateSnapshot(partial: Partial<XiangqiClientSnapshot>) {
+    this.snapshot = { ...this.snapshot, ...partial };
+    this.emit();
+  }
+
+  public ensureConnected() {
+    if (typeof window === 'undefined') return;
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.manuallyClosed = false;
+    this.openSocket();
+  }
+
+  public setPresence(opts: { playerName?: string; elo?: number }) {
+    const next = {
+      playerName: opts.playerName?.trim() || this.presence.playerName,
+      elo: typeof opts.elo === 'number' ? opts.elo : this.presence.elo,
+    };
+    const changed =
+      next.playerName !== this.presence.playerName || next.elo !== this.presence.elo;
+    this.presence = next;
+    this.ensureConnected();
+    if (changed && this.ws?.readyState === WebSocket.OPEN) {
+      this.send({
+        type: 'presence:register',
+        playerId: this.snapshot.playerId,
+        playerName: this.presence.playerName,
+        elo: this.presence.elo,
+      });
+    }
+  }
+
+  private openSocket() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/xiangqi`;
+
+    this.updateSnapshot({
+      connectionStatus: this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
+    });
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempt = 0;
+        this.updateSnapshot({ connectionStatus: 'connected' });
+
+        this.send({
+          type: 'presence:register',
+          playerId: this.snapshot.playerId,
+          playerName: this.presence.playerName,
+          elo: this.presence.elo,
+        });
+
+        const hasQueuedJoin = this.pendingOutboundQueue.some(
+          (m) =>
+            m.type === 'room:join' ||
+            m.type === 'room:create' ||
+            m.type === 'quickmatch:join'
+        );
+        const saved = loadXiangqiOnlineSession();
+        if (!hasQueuedJoin && saved && saved.roomId && saved.seatToken) {
+          this.send({
+            type: 'room:rejoin',
+            roomId: saved.roomId,
+            playerId: saved.playerId,
+            seatToken: saved.seatToken,
+          });
+        }
+
+        if (this.pendingOutboundQueue.length > 0) {
+          const toFlush = [...this.pendingOutboundQueue];
+          this.pendingOutboundQueue = [];
+          for (const q of toFlush) this.send(q);
+        }
+
+        if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+        this.pingTimer = window.setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) this.send({ type: 'ping' });
+        }, 18_000);
+      };
+
+      ws.onmessage = (ev) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg.type !== 'string') return;
+        this.handleServerMessage(msg);
+      };
+
+      ws.onclose = () => {
+        this.ws = null;
+        if (this.pingTimer !== null) {
+          window.clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
+        if (this.manuallyClosed) {
+          this.updateSnapshot({ connectionStatus: 'disconnected' });
+          return;
+        }
+        this.scheduleReconnect();
+      };
+
+      ws.onerror = () => {
+        // Reconnect handled on close
+      };
+    } catch {
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null) return;
+    this.reconnectAttempt += 1;
+    const delayMs = Math.min(6000, 900 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
+    this.updateSnapshot({ connectionStatus: 'reconnecting' });
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.openSocket();
+    }, delayMs);
+  }
+
+  private send(payload: Record<string, unknown>, queueIfConnecting = false): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.ensureConnected();
+      if (queueIfConnecting) {
+        this.pendingOutboundQueue.push(payload);
+        return true;
+      }
+      return false;
+    }
+    this.ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  private handleServerMessage(msg: Record<string, unknown>) {
+    switch (msg.type) {
+      case 'ws:connected':
+      case 'pong': {
+        if (typeof msg.serverNow === 'number') {
+          this.updateSnapshot({ serverOffsetMs: msg.serverNow - Date.now() });
+        }
+        break;
+      }
+
+      case 'room:joined': {
+        const room = msg.room as XiangqiOnlineRoomState | undefined;
+        const yourColor = (msg.yourColor === 'black' ? 'black' : 'red') as XiangqiColor;
+        const seatToken = typeof msg.seatToken === 'string' ? msg.seatToken : null;
+        const playerId =
+          typeof msg.playerId === 'string' ? msg.playerId : this.snapshot.playerId;
+        if (room && seatToken) {
+          const myPlayer = room.players[yourColor];
+          saveXiangqiOnlineSession({
+            roomId: room.roomId,
+            playerId,
+            seatToken,
+            playerName: myPlayer?.name || this.presence.playerName,
+            color: yourColor,
+            savedAt: Date.now(),
+          });
+          this.updateSnapshot({
+            room,
+            yourColor,
+            seatToken,
+            playerId,
+            searchingQuickMatch: false,
+            serverOffsetMs: room.serverNow - Date.now(),
+          });
+        }
+        break;
+      }
+
+      case 'room:state': {
+        const room = msg.room as XiangqiOnlineRoomState | undefined;
+        if (!room) return;
+        this.updateSnapshot({
+          room,
+          serverOffsetMs: room.serverNow - Date.now(),
+        });
+        break;
+      }
+
+      case 'room:cancelled': {
+        clearXiangqiOnlineSession();
+        this.updateSnapshot({
+          room: null,
+          yourColor: null,
+          seatToken: null,
+          searchingQuickMatch: false,
+          lastNotice: {
+            id: this.msgSeq++,
+            message: 'Phòng chơi đã được chủ phòng đóng hoặc hết thời gian chờ.',
+          },
+        });
+        break;
+      }
+
+      case 'quickmatch:searching': {
+        this.updateSnapshot({ searchingQuickMatch: true });
+        break;
+      }
+
+      case 'quickmatch:cancelled': {
+        this.updateSnapshot({ searchingQuickMatch: false });
+        break;
+      }
+
+      case 'tournaments:list': {
+        if (Array.isArray(msg.tournaments)) {
+          this.updateSnapshot({ tournaments: msg.tournaments as XiangqiTournament[] });
+        }
+        break;
+      }
+
+      case 'error': {
+        const code = typeof msg.code === 'string' ? msg.code : undefined;
+        const message =
+          typeof msg.message === 'string'
+            ? msg.message
+            : 'Lỗi kết nối máy chủ Cờ Tướng.';
+        if (code === 'REJOIN_EXPIRED') {
+          clearXiangqiOnlineSession();
+          this.updateSnapshot({ room: null, yourColor: null, seatToken: null });
+          return;
+        }
+        this.updateSnapshot({
+          searchingQuickMatch: false,
+          lastError: { id: this.msgSeq++, code, message },
+        });
+        break;
+      }
+    }
+  }
+
+  public createRoom(params: {
+    playerName: string;
+    elo: number;
+    preferredColor: XiangqiColor;
+    isPublic: boolean;
+    timeConfig: XiangqiTimeConfig;
+    rulePreset: XiangqiRulePreset;
+  }): boolean {
+    this.ensureConnected();
+    return this.send(
+      {
+        type: 'room:create',
+        playerId: this.snapshot.playerId,
+        ...params,
+      },
+      true
+    );
+  }
+
+  public joinRoom(params: {
+    roomId: string;
+    playerName: string;
+    elo: number;
+  }): boolean {
+    this.ensureConnected();
+    return this.send(
+      {
+        type: 'room:join',
+        playerId: this.snapshot.playerId,
+        ...params,
+      },
+      true
+    );
+  }
+
+  public joinQuickMatch(params: {
+    playerName: string;
+    elo: number;
+    timeConfig: XiangqiTimeConfig;
+    rulePreset: XiangqiRulePreset;
+  }): boolean {
+    this.ensureConnected();
+    this.updateSnapshot({ searchingQuickMatch: true });
+    return this.send(
+      {
+        type: 'quickmatch:join',
+        playerId: this.snapshot.playerId,
+        ...params,
+      },
+      true
+    );
+  }
+
+  public cancelQuickMatch(): void {
+    this.updateSnapshot({ searchingQuickMatch: false });
+    this.send({ type: 'quickmatch:cancel', playerId: this.snapshot.playerId });
+  }
+
+  public placeMove(from: XiangqiCoord, to: XiangqiCoord): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'move:place',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+      from,
+      to,
+    });
+  }
+
+  public offerDraw(): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'draw:offer',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+    });
+  }
+
+  public requestUndo(): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'undo:request',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+    });
+  }
+
+  public respondPendingRequest(accept: boolean): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'request:respond',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+      accept,
+    });
+  }
+
+  public resign(): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'room:resign',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+    });
+  }
+
+  public requestRematch(): boolean {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (!room || !seatToken) return false;
+    return this.send({
+      type: 'room:rematch',
+      roomId: room.roomId,
+      playerId,
+      seatToken,
+    });
+  }
+
+  public cancelWaitingRoom(): void {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (room && seatToken) {
+      this.send({
+        type: 'room:cancel',
+        roomId: room.roomId,
+        playerId,
+        seatToken,
+      });
+    }
+    clearXiangqiOnlineSession();
+    this.updateSnapshot({ room: null, yourColor: null, seatToken: null });
+  }
+
+  public leaveRoom(): void {
+    const { room, playerId, seatToken } = this.snapshot;
+    if (room && seatToken) {
+      this.send({
+        type: 'room:leave',
+        roomId: room.roomId,
+        playerId,
+        seatToken,
+      });
+    }
+    clearXiangqiOnlineSession();
+    this.updateSnapshot({ room: null, yourColor: null, seatToken: null });
+  }
+
+  public clearActiveRoomLocally(): void {
+    clearXiangqiOnlineSession();
+    this.updateSnapshot({ room: null, yourColor: null, seatToken: null });
+  }
+
+  // Tournaments
+  public createTournament(params: {
+    title: string;
+    format: XiangqiTournamentFormat;
+    maxPlayers: number;
+    timeConfig: XiangqiTimeConfig;
+    playerName: string;
+    elo: number;
+  }): boolean {
+    this.ensureConnected();
+    return this.send(
+      {
+        type: 'tournament:create',
+        playerId: this.snapshot.playerId,
+        ...params,
+      },
+      true
+    );
+  }
+
+  public joinTournament(params: {
+    tournamentId: string;
+    playerName: string;
+    elo: number;
+  }): boolean {
+    this.ensureConnected();
+    return this.send(
+      {
+        type: 'tournament:join',
+        playerId: this.snapshot.playerId,
+        ...params,
+      },
+      true
+    );
+  }
+
+  public startTournament(tournamentId: string): boolean {
+    this.ensureConnected();
+    return this.send({
+      type: 'tournament:start',
+      playerId: this.snapshot.playerId,
+      tournamentId,
+    });
+  }
+
+  public launchTournamentMatch(tournamentId: string, matchId: string): boolean {
+    this.ensureConnected();
+    return this.send({
+      type: 'tournament:launch_match',
+      playerId: this.snapshot.playerId,
+      tournamentId,
+      matchId,
+    });
+  }
+}
+
+export const xiangqiWsClient = new XiangqiWsClient();
+
+export async function fetchXiangqiRooms(): Promise<XiangqiRoomSummary[]> {
+  const res = await fetch('/api/xiangqi/rooms', { cache: 'no-store' });
+  const data = (await res.json()) as { ok?: boolean; rooms?: XiangqiRoomSummary[] };
+  if (!res.ok || !data.ok || !Array.isArray(data.rooms)) {
+    throw new Error('Không thể tải danh sách phòng Cờ Tướng.');
+  }
+  return data.rooms;
+}
+
+export async function inspectXiangqiRoom(
+  roomId: string
+): Promise<{ room: XiangqiRoomSummary; joinable: boolean }> {
+  const code = roomId.trim().toUpperCase();
+  const res = await fetch(`/api/xiangqi/rooms/${encodeURIComponent(code)}`, {
+    cache: 'no-store',
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    room?: XiangqiRoomSummary;
+    joinable?: boolean;
+    message?: string;
+  };
+  if (!res.ok || !data.ok || !data.room) {
+    throw new Error(data.message || `Không tìm thấy phòng "${code}".`);
+  }
+  return { room: data.room, joinable: Boolean(data.joinable) };
+}
+
+export async function fetchXiangqiTournaments(): Promise<XiangqiTournament[]> {
+  const res = await fetch('/api/xiangqi/tournaments', { cache: 'no-store' });
+  const data = (await res.json()) as { ok?: boolean; tournaments?: XiangqiTournament[] };
+  if (!res.ok || !data.ok || !Array.isArray(data.tournaments)) return [];
+  return data.tournaments;
+}
+
+export async function fetchXiangqiOnlineLeaderboard(): Promise<XiangqiLeaderboardEntry[]> {
+  const res = await fetch('/api/xiangqi/leaderboard', { cache: 'no-store' });
+  const data = (await res.json()) as { ok?: boolean; leaderboard?: XiangqiLeaderboardEntry[] };
+  if (!res.ok || !data.ok || !Array.isArray(data.leaderboard)) return [];
+  return data.leaderboard;
+}
