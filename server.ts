@@ -212,11 +212,17 @@ async function startServer() {
   app.use((req, res, next) => {
     const origin =
       typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
-    if (origin && allowedOrigins.has(origin)) {
+    const isPublicMultiplayerOrHealth =
+      req.path === '/healthz' ||
+      req.path.startsWith('/api/gomoku/') ||
+      req.path.startsWith('/api/xiangqi/');
+    if (origin && (allowedOrigins.has(origin) || isPublicMultiplayerOrHealth)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } else if (!origin && isPublicMultiplayerOrHealth) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
     }
     if (req.method === 'OPTIONS') {
       res.sendStatus(204);
@@ -653,6 +659,8 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Hospital Pro X-Ray Scheduler listening on port ${PORT}`);
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   gomokuManager.attachWebSocket(server);
   xiangqiManager.attachWebSocket(server);
 

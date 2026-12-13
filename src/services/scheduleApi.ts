@@ -24,12 +24,7 @@ export interface AuthStatusResponse {
   source: 'env' | 'server' | 'unconfigured';
 }
 
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
-const RESOLVED_API_BASE =
-  RAW_API_BASE ||
-  (typeof window !== 'undefined' && window.location.hostname === 'mhbvst.github.io'
-    ? 'https://hospital-pro-xray-scheduler.onrender.com'
-    : '');
+import { buildApiUrl, RESOLVED_API_BASE } from '../utils/apiBase';
 
 function isGithubPagesStaticHost(): boolean {
   if (typeof window === 'undefined') return false;
@@ -37,7 +32,7 @@ function isGithubPagesStaticHost(): boolean {
 }
 
 function apiUrl(path: string): string {
-  return `${RESOLVED_API_BASE}${path}`;
+  return buildApiUrl(path);
 }
 
 let useLocalFallback = isGithubPagesStaticHost();

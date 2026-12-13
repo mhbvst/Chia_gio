@@ -1,3 +1,4 @@
+import { buildWsUrl, fetchJsonWithRetry, warmUpBackend } from '../../utils/apiBase';
 import {
   clearGomokuOnlineSession,
   getOrCreateGomokuPlayerId,
@@ -22,6 +23,7 @@ export interface GomokuClientSnapshot {
   seatToken: string | null;
   playerId: string;
   incomingInvite: GomokuMachineInvite | null;
+  onlineMachines: string[];
   serverOffsetMs: number;
   lastError: { id: number; message: string; code?: string } | null;
   lastNotice: { id: number; message: string } | null;
@@ -29,13 +31,18 @@ export interface GomokuClientSnapshot {
 
 type Listener = (snap: GomokuClientSnapshot) => void;
 
+const PING_INTERVAL_MS = 15_000;
+const PONG_TIMEOUT_MS = 8_000;
+
 class GomokuWsClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
   private reconnectAttempt = 0;
   private manuallyClosed = false;
+  private hasNetworkListeners = false;
   private msgSeq = 1;
   private pendingOutboundQueue: Record<string, unknown>[] = [];
 
@@ -56,6 +63,7 @@ class GomokuWsClient {
     seatToken: null,
     playerId: getOrCreateGomokuPlayerId(),
     incomingInvite: null,
+    onlineMachines: [],
     serverOffsetMs: 0,
     lastError: null,
     lastNotice: null,
@@ -93,8 +101,53 @@ class GomokuWsClient {
     this.emit();
   }
 
+  private bindNetworkListeners() {
+    if (this.hasNetworkListeners || typeof window === 'undefined') return;
+    this.hasNetworkListeners = true;
+
+    window.addEventListener('online', () => {
+      if (this.manuallyClosed) return;
+      if (this.listeners.size > 0 || this.snapshot.room || this.presence.lockedMachineKey) {
+        this.forceReconnectNow();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || this.manuallyClosed) return;
+      if (this.listeners.size === 0 && !this.snapshot.room && !this.presence.lockedMachineKey) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.forceReconnectNow();
+      } else {
+        this.sendPingWithWatchdog();
+      }
+    });
+  }
+
+  public forceReconnectNow() {
+    if (typeof window === 'undefined') return;
+    this.manuallyClosed = false;
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.ws = null;
+    }
+    void warmUpBackend();
+    this.openSocket();
+  }
+
   public ensureConnected() {
     if (typeof window === 'undefined') return;
+    this.bindNetworkListeners();
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN ||
@@ -103,6 +156,7 @@ class GomokuWsClient {
       return;
     }
     this.manuallyClosed = false;
+    void warmUpBackend();
     this.openSocket();
   }
 
@@ -140,14 +194,55 @@ class GomokuWsClient {
     }
   }
 
+  private clearTimers() {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private clearPongWatchdog() {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private sendPingWithWatchdog() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.send({ type: 'ping' });
+    this.clearPongWatchdog();
+    const activeSocket = this.ws;
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      if (this.ws !== activeSocket) return;
+      // Half-open NAT/proxy connection stalled silently: recycle socket cleanly
+      try {
+        activeSocket.close();
+      } catch {
+        // Ignore close errors
+      }
+      if (this.ws === activeSocket) {
+        this.ws = null;
+        this.clearTimers();
+        if (!this.manuallyClosed) {
+          this.reconnectAttempt = 0;
+          this.scheduleReconnect(400);
+        }
+      }
+    }, PONG_TIMEOUT_MS);
+  }
+
   private openSocket() {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/gomoku`;
+    const wsUrl = buildWsUrl('/ws/gomoku');
 
     this.updateSnapshot({
       connectionStatus:
@@ -159,6 +254,7 @@ class GomokuWsClient {
       this.ws = ws;
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.reconnectAttempt = 0;
         this.updateSnapshot({ connectionStatus: 'connected' });
 
@@ -170,7 +266,7 @@ class GomokuWsClient {
           lockedMachineName: this.presence.lockedMachineName,
         });
 
-        // Auto-rejoin active online session on reconnect / refresh (unless a fresh join is queued)
+        // Auto-rejoin active online session on reconnect / refresh (unless a fresh join/create is queued)
         const hasQueuedJoin = this.pendingOutboundQueue.some(
           (m) => m.type === 'room:join' || m.type === 'room:create'
         );
@@ -192,17 +288,14 @@ class GomokuWsClient {
           }
         }
 
-        if (this.pingTimer !== null) {
-          window.clearInterval(this.pingTimer);
-        }
+        this.clearTimers();
         this.pingTimer = window.setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
-            this.send({ type: 'ping' });
-          }
-        }, 18_000);
+          this.sendPingWithWatchdog();
+        }, PING_INTERVAL_MS);
       };
 
       ws.onmessage = (ev) => {
+        this.clearPongWatchdog();
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -214,11 +307,9 @@ class GomokuWsClient {
       };
 
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.ws = null;
-        if (this.pingTimer !== null) {
-          window.clearInterval(this.pingTimer);
-          this.pingTimer = null;
-        }
+        this.clearTimers();
         if (this.manuallyClosed) {
           this.updateSnapshot({ connectionStatus: 'disconnected' });
           return;
@@ -234,10 +325,12 @@ class GomokuWsClient {
     }
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(explicitDelayMs?: number) {
     if (this.reconnectTimer !== null) return;
     this.reconnectAttempt += 1;
-    const delayMs = Math.min(6000, 900 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
+    const delayMs =
+      explicitDelayMs ??
+      Math.min(6000, 750 * Math.pow(1.5, Math.min(this.reconnectAttempt, 5)));
     this.updateSnapshot({ connectionStatus: 'reconnecting' });
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -249,6 +342,14 @@ class GomokuWsClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.ensureConnected();
       if (queueIfConnecting) {
+        if (
+          payload.type === 'room:create' ||
+          payload.type === 'room:join'
+        ) {
+          this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+            (m) => m.type !== 'room:create' && m.type !== 'room:join'
+          );
+        }
         this.pendingOutboundQueue.push(payload);
         return true;
       }
@@ -262,9 +363,27 @@ class GomokuWsClient {
     switch (msg.type) {
       case 'ws:connected':
       case 'pong': {
+        const patch: Partial<GomokuClientSnapshot> = {};
         if (typeof msg.serverNow === 'number') {
+          patch.serverOffsetMs = msg.serverNow - Date.now();
+        }
+        if (Array.isArray(msg.onlineMachines)) {
+          patch.onlineMachines = msg.onlineMachines.filter(
+            (m): m is string => typeof m === 'string'
+          );
+        }
+        if (Object.keys(patch).length > 0) {
+          this.updateSnapshot(patch);
+        }
+        break;
+      }
+
+      case 'presence:machines': {
+        if (Array.isArray(msg.onlineMachines)) {
           this.updateSnapshot({
-            serverOffsetMs: msg.serverNow - Date.now(),
+            onlineMachines: msg.onlineMachines.filter(
+              (m): m is string => typeof m === 'string'
+            ),
           });
         }
         break;
@@ -327,6 +446,18 @@ class GomokuWsClient {
         const invite = msg.invite as GomokuMachineInvite | undefined;
         if (invite && invite.roomId) {
           this.updateSnapshot({ incomingInvite: invite });
+        }
+        break;
+      }
+
+      case 'invite:cancelled': {
+        const cancelledRoomId =
+          typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        if (
+          this.snapshot.incomingInvite &&
+          (!cancelledRoomId || this.snapshot.incomingInvite.roomId === cancelledRoomId)
+        ) {
+          this.updateSnapshot({ incomingInvite: null });
         }
         break;
       }
@@ -422,6 +553,9 @@ class GomokuWsClient {
   }
 
   public cancelWaitingRoom(): void {
+    this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+      (m) => m.type !== 'room:create' && m.type !== 'room:join'
+    );
     const { room, playerId, seatToken } = this.snapshot;
     if (room && seatToken) {
       this.send({
@@ -436,6 +570,9 @@ class GomokuWsClient {
   }
 
   public leaveRoom(): void {
+    this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+      (m) => m.type !== 'room:create' && m.type !== 'room:join'
+    );
     const { room, playerId, seatToken } = this.snapshot;
     if (room && seatToken) {
       this.send({
@@ -483,9 +620,11 @@ type WinRuleArg = GomokuWinRule;
 export const gomokuWsClient = new GomokuWsClient();
 
 export async function fetchGomokuRooms(): Promise<GomokuRoomSummary[]> {
-  const res = await fetch('/api/gomoku/rooms', { cache: 'no-store' });
-  const data = (await res.json()) as { ok?: boolean; rooms?: GomokuRoomSummary[] };
-  if (!res.ok || !data.ok || !Array.isArray(data.rooms)) {
+  const data = await fetchJsonWithRetry<{ ok?: boolean; rooms?: GomokuRoomSummary[] }>(
+    '/api/gomoku/rooms',
+    { fallbackErrorMessage: 'Không thể tải danh sách phòng chơi.' }
+  );
+  if (!data.ok || !Array.isArray(data.rooms)) {
     throw new Error('Không thể tải danh sách phòng chơi.');
   }
   return data.rooms;
@@ -495,16 +634,15 @@ export async function inspectGomokuRoom(
   roomId: string
 ): Promise<{ room: GomokuRoomSummary; joinable: boolean }> {
   const code = roomId.trim().toUpperCase();
-  const res = await fetch(`/api/gomoku/rooms/${encodeURIComponent(code)}`, {
-    cache: 'no-store',
-  });
-  const data = (await res.json()) as {
+  const data = await fetchJsonWithRetry<{
     ok?: boolean;
     room?: GomokuRoomSummary;
     joinable?: boolean;
     message?: string;
-  };
-  if (!res.ok || !data.ok || !data.room) {
+  }>(`/api/gomoku/rooms/${encodeURIComponent(code)}`, {
+    fallbackErrorMessage: `Không tìm thấy phòng "${code}".`,
+  });
+  if (!data.ok || !data.room) {
     throw new Error(data.message || `Không tìm thấy phòng "${code}".`);
   }
   return { room: data.room, joinable: Boolean(data.joinable) };

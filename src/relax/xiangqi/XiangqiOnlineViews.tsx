@@ -49,6 +49,7 @@ interface XiangqiOnlineLobbyViewProps {
   settings: XiangqiSettings;
   elo: number;
   initialTab: XiangqiOnlineTab;
+  initialJoinCode?: string | null;
   onUpdateSettings: (next: XiangqiSettings) => void;
   onBackToMenu: () => void;
 }
@@ -58,6 +59,7 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   settings,
   elo,
   initialTab,
+  initialJoinCode,
   onUpdateSettings,
   onBackToMenu,
 }) => {
@@ -67,7 +69,9 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   const [timeConfig, setTimeConfig] = useState<XiangqiTimeConfig>(settings.timeConfig);
   const [rulePreset, setRulePreset] = useState<XiangqiRulePreset>(settings.rulePreset);
 
-  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState(
+    initialJoinCode ? initialJoinCode.trim().toUpperCase() : ''
+  );
   const [inspecting, setInspecting] = useState(false);
   const [inspectedRoom, setInspectedRoom] = useState<{
     room: XiangqiRoomSummary;
@@ -82,6 +86,12 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (initialJoinCode) {
+      setJoinCodeInput(initialJoinCode.trim().toUpperCase());
+    }
+  }, [initialJoinCode]);
 
   useEffect(() => {
     xiangqiWsClient.ensureConnected();
@@ -224,6 +234,15 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
                 : 'Đang kết nối...'}
             </span>
           </span>
+          {wsSnap.connectionStatus !== 'connected' && (
+            <button
+              type="button"
+              onClick={() => xiangqiWsClient.forceReconnectNow()}
+              className="px-2.5 py-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 hover:bg-amber-400/25 text-amber-200 cursor-pointer"
+            >
+              Kết nối lại
+            </button>
+          )}
         </div>
       </div>
 
@@ -270,8 +289,9 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const link = `${window.location.origin}${window.location.pathname}?xiangqiRoom=${waitingRoom.roomId}`;
-                  void handleCopy('link', link);
+                  const url = new URL(window.location.origin + window.location.pathname);
+                  url.searchParams.set('xiangqiRoom', waitingRoom.roomId);
+                  void handleCopy('link', url.toString());
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
               >

@@ -239,19 +239,37 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     });
   }, []);
 
-  // Auto-open room if wsSnap enters a room (created, joined, rejoined, or accepted invite)
+  // Auto-open room if wsSnap enters a room, and fall back cleanly if room is cancelled/expired
   const lastTrackedOnlineMatchIdRef = useRef<string | null>(null);
+  const lastOnlineRoomMovesRef = useRef<number>(0);
   useEffect(() => {
-    if (!wsSnap.room) return;
+    if (!wsSnap.room) {
+      lastOnlineRoomMovesRef.current = 0;
+      setScreen((prev) =>
+        prev === 'WAITING_ROOM' || prev === 'PLAYING_ONLINE' ? 'ONLINE_HUB' : prev
+      );
+      return;
+    }
     if (wsSnap.room.status === 'WAITING') {
+      lastOnlineRoomMovesRef.current = 0;
       setScreen('WAITING_ROOM');
     } else if (
       wsSnap.room.status === 'PLAYING' ||
       wsSnap.room.status === 'FINISHED'
     ) {
+      if (
+        wsSnap.room.status === 'PLAYING' &&
+        wsSnap.room.movesCount === 0 &&
+        lastOnlineRoomMovesRef.current > 0
+      ) {
+        setConfirmDrawPending(false);
+        setConfirmSurrenderPending(false);
+        setOpponentMoveAlert(null);
+      }
+      lastOnlineRoomMovesRef.current = wsSnap.room.movesCount;
       setScreen('PLAYING_ONLINE');
     }
-  }, [wsSnap.room?.roomId, wsSnap.room?.status]);
+  }, [wsSnap.room?.roomId, wsSnap.room?.status, wsSnap.room?.movesCount]);
 
   // Handle incoming server error/notice messages
   const seenErrorIdRef = useRef<number>(0);
@@ -270,14 +288,17 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     }
   }, [wsSnap.lastNotice, showBanner]);
 
-  // Auto-join when launched from an accepted machine invite notification
+  // Auto-join when launched from an accepted machine invite notification or ?gomokuRoom= link
   useEffect(() => {
     if (!pendingJoinRoomId) return;
+    const cleanCode = pendingJoinRoomId.trim().toUpperCase();
+    setJoinCodeInput(cleanCode);
+    setScreen('ONLINE_HUB');
     const activeMachine = machines.find(
       (m) => m.key === (lockedMachineKey || currentMachineKey)
     );
     gomokuWsClient.joinRoom({
-      roomId: pendingJoinRoomId,
+      roomId: cleanCode,
       playerName: settings.playerName,
       machineKey: lockedMachineKey || currentMachineKey,
       machineName: activeMachine?.name || currentMachineName,
@@ -1208,8 +1229,17 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="hidden sm:flex items-center px-3 py-1.5 rounded-lg border border-[#1B3558] bg-[#0C1D35]">
+          <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#1B3558] bg-[#0C1D35]">
             {renderConnectionBadge()}
+            {wsSnap.connectionStatus !== 'connected' && (
+              <button
+                type="button"
+                onClick={() => gomokuWsClient.forceReconnectNow()}
+                className="text-[11px] font-extrabold text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+              >
+                Kết nối lại
+              </button>
+            )}
           </div>
 
           <button
@@ -1777,28 +1807,42 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                     Gửi lời mời trực tiếp đến máy phụ trách khác
                   </div>
                   <div className="space-y-1.5">
-                    {otherMachines.map((m) => (
-                      <label
-                        key={m.key}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer text-xs ${
-                          targetInviteMachineKey === m.key
-                            ? 'border-amber-400 bg-amber-400/10 text-amber-200'
-                            : 'border-[#1E3A5F] bg-[#071220] text-slate-300'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 font-bold">
-                          <input
-                            type="radio"
-                            name="targetInviteMachine"
-                            checked={targetInviteMachineKey === m.key}
-                            onChange={() => setTargetInviteMachineKey(m.key)}
-                            className="accent-amber-400"
-                          />
-                          <span>Mời máy {m.name}</span>
-                        </span>
-                        <span className="text-[11px] text-slate-400">{m.supervisor}</span>
-                      </label>
-                    ))}
+                    {otherMachines.map((m) => {
+                      const isMachineOnline = wsSnap.onlineMachines.includes(m.key);
+                      return (
+                        <label
+                          key={m.key}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer text-xs ${
+                            targetInviteMachineKey === m.key
+                              ? 'border-amber-400 bg-amber-400/10 text-amber-200'
+                              : 'border-[#1E3A5F] bg-[#071220] text-slate-300'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-bold min-w-0">
+                            <input
+                              type="radio"
+                              name="targetInviteMachine"
+                              checked={targetInviteMachineKey === m.key}
+                              onChange={() => setTargetInviteMachineKey(m.key)}
+                              className="accent-amber-400"
+                            />
+                            <span className="truncate">Mời máy {m.name}</span>
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                isMachineOnline
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {isMachineOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </span>
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {m.supervisor}
+                          </span>
+                        </label>
+                      );
+                    })}
                     <label
                       className={`flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer text-xs ${
                         targetInviteMachineKey === ''
@@ -2137,7 +2181,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const url = new URL(window.location.href);
+                    const url = new URL(window.location.origin + window.location.pathname);
                     url.searchParams.set('gomokuRoom', onlineRoom.roomId);
                     void copyTextSafely(url.toString()).then((ok) => {
                       if (ok) {
@@ -2158,11 +2202,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                   <span>{copiedLink ? 'Đã sao chép link' : 'Sao chép link mời'}</span>
                 </button>
               </div>
-              {!onlineRoom.targetMachineName && (
-                <p className="text-[11px] text-slate-400">
-                  Gửi mã phòng hoặc link mời cho bạn bè để mở trực tiếp phòng đấu này trên máy khác.
-                </p>
-              )}
+              <p className="text-[11px] text-slate-400">
+                Gửi mã phòng hoặc link mời cho bạn bè để tham gia trực tiếp từ bất kỳ máy tính hay mạng Internet nào.
+              </p>
             </div>
 
             {/* Room Metadata */}
@@ -2188,10 +2230,13 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                 </span>
               </div>
               {onlineRoom.targetMachineName ? (
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span className="text-slate-400">Đã gửi thông báo tới</span>
-                  <span className="font-bold text-emerald-300">
+                  <span className="font-bold text-emerald-300 text-right">
                     Máy {onlineRoom.targetMachineName}
+                    {onlineRoom.targetMachineKey &&
+                      !wsSnap.onlineMachines.includes(onlineRoom.targetMachineKey) &&
+                      ' (đang offline — chia sẻ mã/link mời)'}
                   </span>
                 </div>
               ) : (
@@ -2821,6 +2866,14 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                       </div>
                     )}
 
+                    {/* Opponent Left Room Notice */}
+                    {onlineRoom.status === 'FINISHED' && oppPlayer?.leftRoom && (
+                      <div className="rounded-xl border border-slate-600/60 bg-slate-900/70 px-4 py-2.5 text-xs font-bold text-slate-300 flex items-center gap-2">
+                        <LogOut className="w-4 h-4 shrink-0 text-slate-400" />
+                        <span>Đối thủ ({oppPlayer.name}) đã rời khỏi phòng đấu.</span>
+                      </div>
+                    )}
+
                     {/* Bottom Action Bar */}
                     <div className="rounded-2xl border border-[#1E3A5F] bg-[#0B192E] p-3 flex flex-wrap items-center justify-center gap-2">
                       <button
@@ -2841,6 +2894,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                         type="button"
                         disabled={
                           onlineRoom.status !== 'FINISHED' ||
+                          Boolean(oppPlayer?.leftRoom) ||
                           Boolean(yourMark && onlineRoom.players[yourMark]?.rematchReady)
                         }
                         onClick={() => gomokuWsClient.requestRematch()}
@@ -2848,7 +2902,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>
-                          {yourMark && onlineRoom.players[yourMark]?.rematchReady
+                          {oppPlayer?.leftRoom
+                            ? 'Đối thủ đã rời phòng'
+                            : yourMark && onlineRoom.players[yourMark]?.rematchReady
                             ? 'Chờ đối thủ đấu lại...'
                             : 'Chơi lại'}
                         </span>
@@ -2970,6 +3026,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
         open={inviteConfirmOpen && Boolean(targetMachineObj)}
         fromMachineName={myActiveMachine?.name || currentMachineName || 'Máy trạm hiện tại'}
         targetMachineName={targetMachineObj?.name || ''}
+        targetMachineOnline={
+          targetMachineObj ? wsSnap.onlineMachines.includes(targetMachineObj.key) : undefined
+        }
         boardSize={onlineBoardSize}
         turnTimeLimitSec={onlineTurnLimit}
         onCancel={() => setInviteConfirmOpen(false)}

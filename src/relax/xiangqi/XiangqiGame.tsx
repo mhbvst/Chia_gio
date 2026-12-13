@@ -219,6 +219,9 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     return 'MENU';
   });
   const [onlineTab, setOnlineTab] = useState<XiangqiOnlineTab>('create');
+  const [lastPendingJoinCode, setLastPendingJoinCode] = useState<string | null>(() =>
+    pendingJoinRoomId ? pendingJoinRoomId.trim().toUpperCase() : null
+  );
 
   // Menu inline setup panels
   const [menuPanel, setMenuPanel] = useState<'ai' | 'local' | 'timed'>('ai');
@@ -322,6 +325,7 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
   useEffect(() => {
     if (!pendingJoinRoomId) return;
     const code = pendingJoinRoomId.trim().toUpperCase();
+    setLastPendingJoinCode(code);
     xiangqiWsClient.ensureConnected();
     xiangqiWsClient.setPresence({ playerName: settings.playerName, elo: stats.elo });
     xiangqiWsClient.joinRoom({
@@ -334,22 +338,38 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     onConsumePendingJoinRoom?.();
   }, [pendingJoinRoomId, onConsumePendingJoinRoom, settings.playerName, stats.elo]);
 
-  // Switch screen automatically when an Online room starts playing or closes
-  const prevRoomIdRef = useRef<string | null>(null);
+  // Switch screen automatically when an Online room starts playing, rematches (color swap), or closes
+  const prevRoomStateRef = useRef<{
+    roomId: string;
+    color: XiangqiColor | null;
+    movesLen: number;
+  } | null>(null);
   useEffect(() => {
     const room = wsSnap.room;
     if (room && (room.status === 'PLAYING' || room.status === 'FINISHED')) {
       setOfflineGame(null);
       setScreen('PLAYING');
-      if (prevRoomIdRef.current !== room.roomId) {
-        prevRoomIdRef.current = room.roomId;
+      const prev = prevRoomStateRef.current;
+      const isNewRoom = !prev || prev.roomId !== room.roomId;
+      const isRematchReset =
+        Boolean(prev) &&
+        room.status === 'PLAYING' &&
+        room.moves.length === 0 &&
+        (prev!.movesLen > 0 || prev!.color !== wsSnap.yourColor);
+      if (isNewRoom || isRematchReset) {
         setOnlineFlipped(wsSnap.yourColor === 'black');
         setSelectedCoord(null);
         setHint(null);
         setLastEloDelta(null);
+        setConfirmAction(null);
       }
-    } else if (!room && prevRoomIdRef.current) {
-      prevRoomIdRef.current = null;
+      prevRoomStateRef.current = {
+        roomId: room.roomId,
+        color: wsSnap.yourColor,
+        movesLen: room.moves.length,
+      };
+    } else if (!room && prevRoomStateRef.current) {
+      prevRoomStateRef.current = null;
       if (screen === 'PLAYING' && !offlineGame) {
         setScreen('ONLINE_LOBBY');
       }
@@ -1879,6 +1899,7 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
           settings={settings}
           elo={stats.elo}
           initialTab={onlineTab}
+          initialJoinCode={lastPendingJoinCode}
           onUpdateSettings={updateSettings}
           onBackToMenu={() => setScreen('MENU')}
         />
@@ -1946,6 +1967,17 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {onlineRoom && wsSnap.connectionStatus !== 'connected' && (
+                <button
+                  type="button"
+                  onClick={() => xiangqiWsClient.forceReconnectNow()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 hover:bg-amber-400/25 text-amber-200 text-xs font-extrabold cursor-pointer"
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>Kết nối lại</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -2064,6 +2096,25 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
             </div>
           )}
 
+          {/* Online Opponent Temporary Disconnect Banner */}
+          {(() => {
+            if (!onlineRoom || onlineRoom.status !== 'PLAYING' || !wsSnap.yourColor) {
+              return null;
+            }
+            const oppSide: XiangqiColor = wsSnap.yourColor === 'red' ? 'black' : 'red';
+            const oppPlayer = onlineRoom.players[oppSide];
+            if (!oppPlayer || oppPlayer.connectionStatus !== 'disconnected') return null;
+            return (
+              <div className="rounded-xl border border-amber-400/50 bg-amber-950/50 px-4 py-2 text-xs font-bold text-amber-200 flex items-center gap-2">
+                <WifiOff className="w-4 h-4 shrink-0 text-amber-300" />
+                <span>
+                  Đối thủ ({oppPlayer.name}) tạm mất kết nối. Phòng được giữ nguyên để chờ kết nối
+                  lại...
+                </span>
+              </div>
+            );
+          })()}
+
           {/* Check Alert */}
           {activeInCheckColor && !isFinished && (
             <div className="rounded-xl border border-rose-500/60 bg-rose-950/60 px-4 py-2 text-center text-xs font-black text-rose-200 flex items-center justify-center gap-2">
@@ -2096,24 +2147,35 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 {onlineRoom ? (
-                  <button
-                    type="button"
-                    onClick={() => xiangqiWsClient.requestRematch()}
-                    disabled={
-                      wsSnap.yourColor
-                        ? Boolean(onlineRoom.players[wsSnap.yourColor]?.rematchReady)
-                        : false
-                    }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-extrabold cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>
-                      {wsSnap.yourColor &&
-                      onlineRoom.players[wsSnap.yourColor]?.rematchReady
-                        ? 'Đã sẵn sàng đấu lại (Chờ đối thủ)'
-                        : 'Đấu lại (Đổi bên)'}
-                    </span>
-                  </button>
+                  (() => {
+                    const oppSide: XiangqiColor | null =
+                      wsSnap.yourColor === 'red'
+                        ? 'black'
+                        : wsSnap.yourColor === 'black'
+                        ? 'red'
+                        : null;
+                    const oppLeft = Boolean(oppSide && onlineRoom.players[oppSide]?.leftRoom);
+                    const meReady = Boolean(
+                      wsSnap.yourColor && onlineRoom.players[wsSnap.yourColor]?.rematchReady
+                    );
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => xiangqiWsClient.requestRematch()}
+                        disabled={oppLeft || meReady}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-extrabold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>
+                          {oppLeft
+                            ? 'Đối thủ đã rời phòng'
+                            : meReady
+                            ? 'Đã sẵn sàng đấu lại (Chờ đối thủ)'
+                            : 'Đấu lại (Đổi bên)'}
+                        </span>
+                      </button>
+                    );
+                  })()
                 ) : (
                   <button
                     type="button"

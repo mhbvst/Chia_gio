@@ -57,6 +57,7 @@ export interface GomokuPlayerPresence {
   connectionStatus: 'connected' | 'disconnected';
   lastSeenAt: number;
   rematchReady?: boolean;
+  leftRoom?: boolean;
 }
 
 export interface GomokuOnlineRoomState {

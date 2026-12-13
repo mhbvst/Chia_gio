@@ -1,3 +1,4 @@
+import { buildWsUrl, fetchJsonWithRetry, warmUpBackend } from '../../utils/apiBase';
 import {
   clearXiangqiOnlineSession,
   getOrCreateXiangqiPlayerId,
@@ -32,13 +33,18 @@ export interface XiangqiClientSnapshot {
 
 type Listener = (snap: XiangqiClientSnapshot) => void;
 
+const PING_INTERVAL_MS = 15_000;
+const PONG_TIMEOUT_MS = 8_000;
+
 class XiangqiWsClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
   private reconnectAttempt = 0;
   private manuallyClosed = false;
+  private hasNetworkListeners = false;
   private msgSeq = 1;
   private pendingOutboundQueue: Record<string, unknown>[] = [];
   private presence: { playerName: string; elo: number } = {
@@ -89,8 +95,53 @@ class XiangqiWsClient {
     this.emit();
   }
 
+  private bindNetworkListeners() {
+    if (this.hasNetworkListeners || typeof window === 'undefined') return;
+    this.hasNetworkListeners = true;
+
+    window.addEventListener('online', () => {
+      if (this.manuallyClosed) return;
+      if (this.listeners.size > 0 || this.snapshot.room || this.snapshot.searchingQuickMatch) {
+        this.forceReconnectNow();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || this.manuallyClosed) return;
+      if (this.listeners.size === 0 && !this.snapshot.room && !this.snapshot.searchingQuickMatch) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.forceReconnectNow();
+      } else {
+        this.sendPingWithWatchdog();
+      }
+    });
+  }
+
+  public forceReconnectNow() {
+    if (typeof window === 'undefined') return;
+    this.manuallyClosed = false;
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.ws = null;
+    }
+    void warmUpBackend();
+    this.openSocket();
+  }
+
   public ensureConnected() {
     if (typeof window === 'undefined') return;
+    this.bindNetworkListeners();
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN ||
@@ -99,6 +150,7 @@ class XiangqiWsClient {
       return;
     }
     this.manuallyClosed = false;
+    void warmUpBackend();
     this.openSocket();
   }
 
@@ -121,14 +173,54 @@ class XiangqiWsClient {
     }
   }
 
+  private clearTimers() {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private clearPongWatchdog() {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private sendPingWithWatchdog() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.send({ type: 'ping' });
+    this.clearPongWatchdog();
+    const activeSocket = this.ws;
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      if (this.ws !== activeSocket) return;
+      try {
+        activeSocket.close();
+      } catch {
+        // Ignore close errors
+      }
+      if (this.ws === activeSocket) {
+        this.ws = null;
+        this.clearTimers();
+        if (!this.manuallyClosed) {
+          this.reconnectAttempt = 0;
+          this.scheduleReconnect(400);
+        }
+      }
+    }, PONG_TIMEOUT_MS);
+  }
+
   private openSocket() {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/xiangqi`;
+    const wsUrl = buildWsUrl('/ws/xiangqi');
 
     this.updateSnapshot({
       connectionStatus: this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
@@ -139,6 +231,7 @@ class XiangqiWsClient {
       this.ws = ws;
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.reconnectAttempt = 0;
         this.updateSnapshot({ connectionStatus: 'connected' });
 
@@ -171,13 +264,14 @@ class XiangqiWsClient {
           for (const q of toFlush) this.send(q);
         }
 
-        if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+        this.clearTimers();
         this.pingTimer = window.setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) this.send({ type: 'ping' });
-        }, 18_000);
+          this.sendPingWithWatchdog();
+        }, PING_INTERVAL_MS);
       };
 
       ws.onmessage = (ev) => {
+        this.clearPongWatchdog();
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -189,11 +283,9 @@ class XiangqiWsClient {
       };
 
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.ws = null;
-        if (this.pingTimer !== null) {
-          window.clearInterval(this.pingTimer);
-          this.pingTimer = null;
-        }
+        this.clearTimers();
         if (this.manuallyClosed) {
           this.updateSnapshot({ connectionStatus: 'disconnected' });
           return;
@@ -209,10 +301,12 @@ class XiangqiWsClient {
     }
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(explicitDelayMs?: number) {
     if (this.reconnectTimer !== null) return;
     this.reconnectAttempt += 1;
-    const delayMs = Math.min(6000, 900 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
+    const delayMs =
+      explicitDelayMs ??
+      Math.min(6000, 750 * Math.pow(1.5, Math.min(this.reconnectAttempt, 5)));
     this.updateSnapshot({ connectionStatus: 'reconnecting' });
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -224,6 +318,18 @@ class XiangqiWsClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.ensureConnected();
       if (queueIfConnecting) {
+        if (
+          payload.type === 'room:create' ||
+          payload.type === 'room:join' ||
+          payload.type === 'quickmatch:join'
+        ) {
+          this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+            (m) =>
+              m.type !== 'room:create' &&
+              m.type !== 'room:join' &&
+              m.type !== 'quickmatch:join'
+          );
+        }
         this.pendingOutboundQueue.push(payload);
         return true;
       }
@@ -387,6 +493,9 @@ class XiangqiWsClient {
   }
 
   public cancelQuickMatch(): void {
+    this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+      (m) => m.type !== 'quickmatch:join'
+    );
     this.updateSnapshot({ searchingQuickMatch: false });
     this.send({ type: 'quickmatch:cancel', playerId: this.snapshot.playerId });
   }
@@ -461,6 +570,9 @@ class XiangqiWsClient {
   }
 
   public cancelWaitingRoom(): void {
+    this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+      (m) => m.type !== 'room:create' && m.type !== 'room:join'
+    );
     const { room, playerId, seatToken } = this.snapshot;
     if (room && seatToken) {
       this.send({
@@ -475,6 +587,9 @@ class XiangqiWsClient {
   }
 
   public leaveRoom(): void {
+    this.pendingOutboundQueue = this.pendingOutboundQueue.filter(
+      (m) => m.type !== 'room:create' && m.type !== 'room:join'
+    );
     const { room, playerId, seatToken } = this.snapshot;
     if (room && seatToken) {
       this.send({
@@ -552,9 +667,11 @@ class XiangqiWsClient {
 export const xiangqiWsClient = new XiangqiWsClient();
 
 export async function fetchXiangqiRooms(): Promise<XiangqiRoomSummary[]> {
-  const res = await fetch('/api/xiangqi/rooms', { cache: 'no-store' });
-  const data = (await res.json()) as { ok?: boolean; rooms?: XiangqiRoomSummary[] };
-  if (!res.ok || !data.ok || !Array.isArray(data.rooms)) {
+  const data = await fetchJsonWithRetry<{ ok?: boolean; rooms?: XiangqiRoomSummary[] }>(
+    '/api/xiangqi/rooms',
+    { fallbackErrorMessage: 'Không thể tải danh sách phòng Cờ Tướng.' }
+  );
+  if (!data.ok || !Array.isArray(data.rooms)) {
     throw new Error('Không thể tải danh sách phòng Cờ Tướng.');
   }
   return data.rooms;
@@ -564,31 +681,42 @@ export async function inspectXiangqiRoom(
   roomId: string
 ): Promise<{ room: XiangqiRoomSummary; joinable: boolean }> {
   const code = roomId.trim().toUpperCase();
-  const res = await fetch(`/api/xiangqi/rooms/${encodeURIComponent(code)}`, {
-    cache: 'no-store',
-  });
-  const data = (await res.json()) as {
+  const data = await fetchJsonWithRetry<{
     ok?: boolean;
     room?: XiangqiRoomSummary;
     joinable?: boolean;
     message?: string;
-  };
-  if (!res.ok || !data.ok || !data.room) {
+  }>(`/api/xiangqi/rooms/${encodeURIComponent(code)}`, {
+    fallbackErrorMessage: `Không tìm thấy phòng "${code}".`,
+  });
+  if (!data.ok || !data.room) {
     throw new Error(data.message || `Không tìm thấy phòng "${code}".`);
   }
   return { room: data.room, joinable: Boolean(data.joinable) };
 }
 
 export async function fetchXiangqiTournaments(): Promise<XiangqiTournament[]> {
-  const res = await fetch('/api/xiangqi/tournaments', { cache: 'no-store' });
-  const data = (await res.json()) as { ok?: boolean; tournaments?: XiangqiTournament[] };
-  if (!res.ok || !data.ok || !Array.isArray(data.tournaments)) return [];
-  return data.tournaments;
+  try {
+    const data = await fetchJsonWithRetry<{ ok?: boolean; tournaments?: XiangqiTournament[] }>(
+      '/api/xiangqi/tournaments',
+      { retries: 1 }
+    );
+    if (!data.ok || !Array.isArray(data.tournaments)) return [];
+    return data.tournaments;
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchXiangqiOnlineLeaderboard(): Promise<XiangqiLeaderboardEntry[]> {
-  const res = await fetch('/api/xiangqi/leaderboard', { cache: 'no-store' });
-  const data = (await res.json()) as { ok?: boolean; leaderboard?: XiangqiLeaderboardEntry[] };
-  if (!res.ok || !data.ok || !Array.isArray(data.leaderboard)) return [];
-  return data.leaderboard;
+  try {
+    const data = await fetchJsonWithRetry<{ ok?: boolean; leaderboard?: XiangqiLeaderboardEntry[] }>(
+      '/api/xiangqi/leaderboard',
+      { retries: 1 }
+    );
+    if (!data.ok || !Array.isArray(data.leaderboard)) return [];
+    return data.leaderboard;
+  } catch {
+    return [];
+  }
 }

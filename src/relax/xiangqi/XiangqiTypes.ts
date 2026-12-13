@@ -241,6 +241,7 @@ export interface XiangqiPlayerPresence {
   connectionStatus: 'connected' | 'disconnected';
   lastSeenAt: number;
   rematchReady: boolean;
+  leftRoom?: boolean;
   timeRemainingMs: number | null;
 }
 

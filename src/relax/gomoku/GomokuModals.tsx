@@ -671,6 +671,7 @@ export const GomokuSendInviteConfirmModal: React.FC<{
   open: boolean;
   fromMachineName: string;
   targetMachineName: string;
+  targetMachineOnline?: boolean;
   boardSize: GomokuBoardSize;
   turnTimeLimitSec: number | null;
   onCancel: () => void;
@@ -679,6 +680,7 @@ export const GomokuSendInviteConfirmModal: React.FC<{
   open,
   fromMachineName,
   targetMachineName,
+  targetMachineOnline,
   boardSize,
   turnTimeLimitSec,
   onCancel,
@@ -698,11 +700,24 @@ export const GomokuSendInviteConfirmModal: React.FC<{
         aria-modal="true"
         className="w-full max-w-md rounded-2xl border border-[#1E3A5F] bg-[#0B1728] text-slate-100 shadow-2xl overflow-hidden"
       >
-        <div className="px-5 py-4 border-b border-[#1E3A5F] flex items-center gap-2.5">
-          <Send className="w-5 h-5 text-amber-400" />
-          <h3 className="text-base font-extrabold font-display">
-            Xác nhận gửi lời mời thi đấu
-          </h3>
+        <div className="px-5 py-4 border-b border-[#1E3A5F] flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <Send className="w-5 h-5 text-amber-400" />
+            <h3 className="text-base font-extrabold font-display">
+              Xác nhận gửi lời mời thi đấu
+            </h3>
+          </div>
+          {typeof targetMachineOnline === 'boolean' && (
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                targetMachineOnline
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700'
+              }`}
+            >
+              {targetMachineOnline ? 'Đang online' : 'Chưa trực tuyến'}
+            </span>
+          )}
         </div>
         <div className="p-5 space-y-3 text-sm text-slate-200 leading-relaxed">
           <p>
@@ -711,6 +726,14 @@ export const GomokuSendInviteConfirmModal: React.FC<{
             ứng dụng và khóa cố định với máy{' '}
             <strong className="text-amber-300">{targetMachineName}</strong>.
           </p>
+          {targetMachineOnline === false && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/30 p-3 text-xs text-amber-200 leading-relaxed">
+              Máy <strong>{targetMachineName}</strong> hiện chưa trực tuyến trong ứng dụng. Bạn
+              vẫn có thể tạo phòng ngay, sau đó gửi <strong>mã phòng</strong> hoặc{' '}
+              <strong>link mời</strong> qua Zalo/Tin nhắn để bạn bè tham gia từ bất kỳ mạng
+              Internet nào.
+            </div>
+          )}
           <div className="rounded-xl border border-[#1E3A5F] bg-[#0F2038] p-3 text-xs text-slate-300 flex items-center justify-between">
             <span>
               Bàn cờ:{' '}

@@ -432,25 +432,50 @@ export function clearXiangqiOfflineProgress(): void {
 }
 
 export function loadXiangqiOnlineSession(): XiangqiOnlineSession | null {
-  const parsed = safeReadJson<XiangqiOnlineSession>(ONLINE_SESSION_KEY);
-  if (!parsed || typeof parsed !== 'object') return null;
-  if (!parsed.roomId || !parsed.seatToken || !parsed.playerId) return null;
-  if (Date.now() - Number(parsed.savedAt || 0) > 6 * 60 * 60_000) {
-    clearXiangqiOnlineSession();
+  try {
+    const raw = sessionStorage.getItem(ONLINE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<XiangqiOnlineSession>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed.roomId || !parsed.seatToken || !parsed.playerId) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > 2 * 60 * 60_000) {
+      clearXiangqiOnlineSession();
+      return null;
+    }
+    return {
+      roomId: parsed.roomId,
+      playerId: parsed.playerId,
+      seatToken: parsed.seatToken,
+      playerName:
+        typeof parsed.playerName === 'string' && parsed.playerName.trim()
+          ? parsed.playerName.trim()
+          : 'Kỳ thủ',
+      color: parsed.color === 'black' ? 'black' : 'red',
+      savedAt: Number(parsed.savedAt) || Date.now(),
+    };
+  } catch {
     return null;
   }
-  return parsed;
 }
 
 export function saveXiangqiOnlineSession(session: XiangqiOnlineSession): void {
-  safeWriteJson(ONLINE_SESSION_KEY, session);
+  try {
+    sessionStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore sessionStorage errors
+  }
 }
 
 export function clearXiangqiOnlineSession(): void {
   try {
-    localStorage.removeItem(ONLINE_SESSION_KEY);
+    sessionStorage.removeItem(ONLINE_SESSION_KEY);
   } catch {
     // Ignore errors
+  }
+  try {
+    localStorage.removeItem(ONLINE_SESSION_KEY);
+  } catch {
+    // Clean up any legacy key
   }
 }
 

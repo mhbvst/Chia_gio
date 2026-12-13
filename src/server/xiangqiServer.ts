@@ -222,6 +222,7 @@ function toPublicPlayer(seat: InternalSeat, timeRemainingMs: number | null): Xia
     connectionStatus: seat.connectionStatus,
     lastSeenAt: seat.lastSeenAt,
     rematchReady: Boolean(seat.rematchReady),
+    leftRoom: Boolean(seat.leftRoom),
     timeRemainingMs,
   };
 }
@@ -665,6 +666,7 @@ export function createXiangqiManager(app: Express): {
     });
 
     ws.on('message', (rawBuf) => {
+      meta.isAlive = true;
       let msg: Record<string, unknown>;
       try {
         const text = typeof rawBuf === 'string' ? rawBuf : rawBuf.toString('utf8');
@@ -715,6 +717,16 @@ export function createXiangqiManager(app: Express): {
           const timeConfig = sanitizeTimeConfig(msg.timeConfig);
           const rulePreset = sanitizeRulePreset(msg.rulePreset);
 
+          if (meta.roomId) {
+            const prev = rooms.get(meta.roomId);
+            if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
+              prev.status = 'CANCELLED';
+              prev.updatedAt = now;
+              broadcastRoomState(prev, 'room:cancelled');
+              rooms.delete(prev.roomId);
+            }
+          }
+
           meta.playerId = pid;
           meta.playerName = playerName;
           meta.elo = elo;
@@ -759,9 +771,20 @@ export function createXiangqiManager(app: Express): {
             return;
           }
 
+          if (meta.roomId && meta.roomId !== roomCode) {
+            const prev = rooms.get(meta.roomId);
+            if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
+              prev.status = 'CANCELLED';
+              prev.updatedAt = now;
+              broadcastRoomState(prev, 'room:cancelled');
+              rooms.delete(prev.roomId);
+            }
+          }
+
           const existingSeat = findSeatByPlayerId(room, pid);
           if (existingSeat) {
             existingSeat.connectionStatus = 'connected';
+            existingSeat.leftRoom = false;
             existingSeat.lastSeenAt = now;
             meta.playerId = pid;
             meta.roomId = room.roomId;
@@ -835,6 +858,7 @@ export function createXiangqiManager(app: Express): {
           }
           const { room, seat } = found;
           seat.connectionStatus = 'connected';
+          seat.leftRoom = false;
           seat.lastSeenAt = now;
           meta.playerId = seat.playerId;
           meta.playerName = seat.name;
@@ -870,15 +894,25 @@ export function createXiangqiManager(app: Express): {
           meta.playerName = playerName;
           meta.elo = elo;
 
-          // Remove any stale entry for same player
-          const existingIdx = quickQueue.findIndex((q) => q.playerId === pid);
-          if (existingIdx >= 0) quickQueue.splice(existingIdx, 1);
+          // Purge stale / disconnected entries from quickQueue before matching
+          for (let i = quickQueue.length - 1; i >= 0; i--) {
+            const q = quickQueue[i];
+            const hasLiveSocket = Array.from(clients).some(
+              (c) => c.playerId === q.playerId && c.ws.readyState === WebSocket.OPEN
+            );
+            if (q.playerId === pid || !hasLiveSocket) {
+              quickQueue.splice(i, 1);
+            }
+          }
 
-          // Find waiting human opponent with matching time preset
+          // Find waiting human opponent with matching time preset and live open socket
           const matchIdx = quickQueue.findIndex(
             (q) =>
               q.playerId !== pid &&
-              q.timeConfig.preset === timeConfig.preset
+              q.timeConfig.preset === timeConfig.preset &&
+              Array.from(clients).some(
+                (c) => c.playerId === q.playerId && c.ws.readyState === WebSocket.OPEN
+              )
           );
 
           if (matchIdx === -1) {
@@ -1238,9 +1272,19 @@ export function createXiangqiManager(app: Express): {
             room.winner = oppositeXiangqiColor(seat.color);
             room.endReason = 'resign';
             room.turnStartedAt = null;
+            seat.connectionStatus = 'disconnected';
+            seat.leftRoom = true;
+            seat.rematchReady = false;
             room.updatedAt = now;
             room.version += 1;
             applyOnlineRatingsAndTournament(room);
+            broadcastRoomState(room);
+          } else if (room.status === 'FINISHED') {
+            seat.connectionStatus = 'disconnected';
+            seat.leftRoom = true;
+            seat.rematchReady = false;
+            room.updatedAt = now;
+            room.version += 1;
             broadcastRoomState(room);
           }
           break;
@@ -1253,7 +1297,13 @@ export function createXiangqiManager(app: Express): {
           if (room.status !== 'FINISHED' || !room.players.red || !room.players.black) {
             return;
           }
+          const oppSeat = room.players[oppositeXiangqiColor(seat.color)];
+          if (oppSeat?.leftRoom) {
+            sendError(ws, 'OPPONENT_LEFT', 'Đối thủ đã rời khỏi phòng đấu.');
+            return;
+          }
           seat.rematchReady = true;
+          seat.leftRoom = false;
           seat.lastSeenAt = now;
           room.updatedAt = now;
           room.version += 1;
@@ -1263,8 +1313,10 @@ export function createXiangqiManager(app: Express): {
             const oldBlack = room.players.black;
             oldRed.color = 'black';
             oldRed.rematchReady = false;
+            oldRed.leftRoom = false;
             oldBlack.color = 'red';
             oldBlack.rematchReady = false;
+            oldBlack.leftRoom = false;
             room.players = { red: oldBlack, black: oldRed };
 
             const baseMs =

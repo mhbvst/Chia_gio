@@ -122,6 +122,7 @@ function toPublicPlayer(seat: InternalSeat): GomokuPlayerPresence {
     connectionStatus: seat.connectionStatus,
     lastSeenAt: seat.lastSeenAt,
     rematchReady: Boolean(seat.rematchReady),
+    leftRoom: Boolean(seat.leftRoom),
   };
 }
 
@@ -214,6 +215,25 @@ export function createGomokuManager(app: Express): {
     }
   };
 
+  const getOnlineMachineKeys = (): string[] => {
+    const keys = new Set<string>();
+    for (const c of clients) {
+      if (c.lockedMachineKey && c.ws.readyState === WebSocket.OPEN) {
+        keys.add(c.lockedMachineKey);
+      }
+    }
+    return Array.from(keys);
+  };
+
+  const broadcastOnlineMachines = () => {
+    const onlineMachines = getOnlineMachineKeys();
+    for (const c of clients) {
+      if (c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, { type: 'presence:machines', onlineMachines });
+      }
+    }
+  };
+
   const broadcastToMachine = (machineKey: string, payload: unknown) => {
     for (const c of clients) {
       if (
@@ -222,6 +242,19 @@ export function createGomokuManager(app: Express): {
       ) {
         sendJson(c.ws, payload);
       }
+    }
+  };
+
+  const cancelInvitesForRoom = (roomId: string, targetMachineKey?: string | null) => {
+    let targetKey = targetMachineKey || null;
+    for (const [invId, inv] of invites.entries()) {
+      if (inv.roomId === roomId) {
+        if (!targetKey) targetKey = inv.targetMachineKey;
+        invites.delete(invId);
+      }
+    }
+    if (targetKey) {
+      broadcastToMachine(targetKey, { type: 'invite:cancelled', roomId });
     }
   };
 
@@ -267,6 +300,10 @@ export function createGomokuManager(app: Express): {
       return b.createdAt - a.createdAt;
     });
     res.json({ ok: true, rooms: list });
+  });
+
+  app.get('/api/gomoku/online-machines', (_req, res) => {
+    res.json({ ok: true, onlineMachines: getOnlineMachineKeys() });
   });
 
   app.get('/api/gomoku/rooms/:roomId', (req, res) => {
@@ -315,13 +352,18 @@ export function createGomokuManager(app: Express): {
     };
     clients.add(meta);
 
-    sendJson(ws, { type: 'ws:connected', serverNow: Date.now() });
+    sendJson(ws, {
+      type: 'ws:connected',
+      serverNow: Date.now(),
+      onlineMachines: getOnlineMachineKeys(),
+    });
 
     ws.on('pong', () => {
       meta.isAlive = true;
     });
 
     ws.on('message', (rawBuf) => {
+      meta.isAlive = true;
       let msg: Record<string, unknown>;
       try {
         const text = typeof rawBuf === 'string' ? rawBuf : rawBuf.toString('utf8');
@@ -346,6 +388,7 @@ export function createGomokuManager(app: Express): {
         }
 
         case 'presence:register': {
+          const prevLockedKey = meta.lockedMachineKey;
           const pid =
             typeof msg.playerId === 'string' && PLAYER_ID_RE.test(msg.playerId.trim())
               ? msg.playerId.trim()
@@ -354,6 +397,15 @@ export function createGomokuManager(app: Express): {
           meta.playerName = sanitizeName(msg.playerName, 'Kỹ thuật viên');
           meta.lockedMachineKey = sanitizeMachineKey(msg.lockedMachineKey);
           meta.lockedMachineName = sanitizeMachineName(msg.lockedMachineName);
+
+          if (prevLockedKey !== meta.lockedMachineKey) {
+            broadcastOnlineMachines();
+          } else {
+            sendJson(ws, {
+              type: 'presence:machines',
+              onlineMachines: getOnlineMachineKeys(),
+            });
+          }
 
           // Deliver any pending unexpired invite targeted at this locked workstation
           if (meta.lockedMachineKey) {
@@ -392,13 +444,15 @@ export function createGomokuManager(app: Express): {
           const targetMachineKey = sanitizeMachineKey(msg.targetMachineKey);
           const targetMachineName = sanitizeMachineName(msg.targetMachineName);
 
-          // Detach player from previous waiting room if any
+          // Detach and clean up previous waiting room if any
           if (meta.roomId) {
             const prev = rooms.get(meta.roomId);
             if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
               prev.status = 'CANCELLED';
               prev.updatedAt = now;
+              cancelInvitesForRoom(prev.roomId, prev.targetMachineKey);
               broadcastRoomState(prev, 'room:cancelled');
+              rooms.delete(prev.roomId);
             }
           }
 
@@ -503,10 +557,23 @@ export function createGomokuManager(app: Express): {
           const machineKey = sanitizeMachineKey(msg.machineKey) ?? meta.lockedMachineKey;
           const machineName = sanitizeMachineName(msg.machineName) ?? meta.lockedMachineName;
 
+          // If host had another waiting room open, cancel it cleanly before joining a new room
+          if (meta.roomId && meta.roomId !== roomId) {
+            const prev = rooms.get(meta.roomId);
+            if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
+              prev.status = 'CANCELLED';
+              prev.updatedAt = now;
+              cancelInvitesForRoom(prev.roomId, prev.targetMachineKey);
+              broadcastRoomState(prev, 'room:cancelled');
+              rooms.delete(prev.roomId);
+            }
+          }
+
           // If same playerId already holds a seat (reconnecting via join), restore cleanly
           const existingSeat = findSeatByPlayerId(room, pid);
           if (existingSeat) {
             existingSeat.connectionStatus = 'connected';
+            existingSeat.leftRoom = false;
             existingSeat.lastSeenAt = now;
             if (playerName) existingSeat.name = playerName;
             room.updatedAt = now;
@@ -570,11 +637,7 @@ export function createGomokuManager(app: Express): {
           room.version += 1;
 
           // Clear pending invite for this room
-          for (const [invId, inv] of invites.entries()) {
-            if (inv.roomId === roomId) {
-              invites.delete(invId);
-            }
-          }
+          cancelInvitesForRoom(roomId, room.targetMachineKey);
 
           meta.playerId = pid;
           meta.playerName = playerName;
@@ -599,6 +662,7 @@ export function createGomokuManager(app: Express): {
           }
           const { room, seat } = found;
           seat.connectionStatus = 'connected';
+          seat.leftRoom = false;
           seat.lastSeenAt = now;
           room.updatedAt = now;
           room.version += 1;
@@ -633,9 +697,7 @@ export function createGomokuManager(app: Express): {
           room.updatedAt = now;
           room.version += 1;
 
-          for (const [invId, inv] of invites.entries()) {
-            if (inv.roomId === room.roomId) invites.delete(invId);
-          }
+          cancelInvitesForRoom(room.roomId, room.targetMachineKey);
 
           broadcastRoomState(room, 'room:cancelled');
           bindClientToRoom(meta, null);
@@ -657,9 +719,7 @@ export function createGomokuManager(app: Express): {
               room.status = 'CANCELLED';
               room.updatedAt = now;
               room.version += 1;
-              for (const [invId, inv] of invites.entries()) {
-                if (inv.roomId === room.roomId) invites.delete(invId);
-              }
+              cancelInvitesForRoom(room.roomId, room.targetMachineKey);
               broadcastRoomState(room, 'room:cancelled');
               rooms.delete(room.roomId);
             } else {
@@ -680,12 +740,16 @@ export function createGomokuManager(app: Express): {
             room.updatedAt = now;
             room.version += 1;
             seat.connectionStatus = 'disconnected';
+            seat.leftRoom = true;
+            seat.rematchReady = false;
             broadcastRoomState(room);
             return;
           }
 
           if (room.status === 'FINISHED') {
             seat.connectionStatus = 'disconnected';
+            seat.leftRoom = true;
+            seat.rematchReady = false;
             room.updatedAt = now;
             room.version += 1;
             broadcastRoomState(room);
@@ -771,8 +835,14 @@ export function createGomokuManager(app: Express): {
             sendError(ws, 'MISSING_OPPONENT', 'Cần đủ 2 người chơi để đấu lại.');
             return;
           }
+          const oppSeat = room.players[oppositeMark(seat.mark)];
+          if (oppSeat?.leftRoom) {
+            sendError(ws, 'OPPONENT_LEFT', 'Đối thủ đã rời khỏi phòng đấu.');
+            return;
+          }
 
           seat.rematchReady = true;
+          seat.leftRoom = false;
           seat.lastSeenAt = now;
           room.updatedAt = now;
           room.version += 1;
@@ -783,8 +853,10 @@ export function createGomokuManager(app: Express): {
             const oldO = room.players.O;
             oldX.mark = 'O';
             oldX.rematchReady = false;
+            oldX.leftRoom = false;
             oldO.mark = 'X';
             oldO.rematchReady = false;
+            oldO.leftRoom = false;
             room.players = { X: oldO, O: oldX };
 
             room.board = createEmptyBoard(room.boardSize);
@@ -846,6 +918,9 @@ export function createGomokuManager(app: Express): {
 
     ws.on('close', () => {
       clients.delete(meta);
+      if (meta.lockedMachineKey) {
+        broadcastOnlineMachines();
+      }
       if (!meta.roomId || !meta.playerId) return;
       const room = rooms.get(meta.roomId);
       if (!room) return;
@@ -918,6 +993,7 @@ export function createGomokuManager(app: Express): {
         now - room.updatedAt >= WAITING_ROOM_TTL_MS
       ) {
         room.status = 'CANCELLED';
+        cancelInvitesForRoom(room.roomId, room.targetMachineKey);
         broadcastRoomState(room, 'room:cancelled');
         rooms.delete(roomId);
       } else if (
