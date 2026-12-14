@@ -16,6 +16,7 @@ const AUTH_PATH = path.join(DATA_DIR, 'auth-config.json');
 
 export interface MachineDayRecord {
   slots: Record<string, boolean>;
+  pickOrder: string[];
   updatedAt: string | null;
 }
 
@@ -30,7 +31,10 @@ export interface AuthConfig {
   updatedAt: string;
 }
 
-type ScheduleStore = Record<string, { slots: Record<string, boolean>; updatedAt: string }>;
+type ScheduleStore = Record<
+  string,
+  { slots: Record<string, boolean>; pickOrder?: string[]; updatedAt: string }
+>;
 
 export function sanitizeSlots(raw: unknown): Record<string, boolean> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -42,6 +46,20 @@ export function sanitizeSlots(raw: unknown): Record<string, boolean> | null {
     }
   }
   return cleaned;
+}
+
+export function sanitizePickOrder(raw: unknown, slots: Record<string, boolean>): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const reversed: string[] = [];
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const k = raw[i];
+    if (typeof k !== 'string' || !SLOT_KEY_RE.test(k)) continue;
+    if (!slots[k] || seen.has(k)) continue;
+    seen.add(k);
+    reversed.push(k);
+  }
+  return reversed.reverse();
 }
 
 function hashPassword(password: string, salt: string): string {
@@ -273,9 +291,12 @@ export async function initStorage(): Promise<'postgres' | 'json'> {
           machine_key TEXT NOT NULL,
           date_key TEXT NOT NULL,
           slots JSONB NOT NULL DEFAULT '{}'::jsonb,
+          pick_order JSONB NOT NULL DEFAULT '[]'::jsonb,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY (machine_key, date_key)
         );
+        ALTER TABLE schedule_states
+          ADD COLUMN IF NOT EXISTS pick_order JSONB NOT NULL DEFAULT '[]'::jsonb;
         CREATE TABLE IF NOT EXISTS app_settings (
           id TEXT PRIMARY KEY,
           settings JSONB NOT NULL,
@@ -535,16 +556,19 @@ export async function readStatesBundle(dateKey: string): Promise<{
       const res = await pgPool!.query<{
         machine_key: string;
         slots: unknown;
+        pick_order: unknown;
         updated_at: Date | string;
       }>(
-        'SELECT machine_key, slots, updated_at FROM schedule_states WHERE date_key = $1 AND machine_key = ANY($2::text[])',
+        'SELECT machine_key, slots, pick_order, updated_at FROM schedule_states WHERE date_key = $1 AND machine_key = ANY($2::text[])',
         [dateKey, keys]
       );
 
       const recordsByMachine: Record<string, MachineDayRecord> = {};
       for (const row of res.rows) {
+        const cleanSlots = sanitizeSlots(row.slots) || {};
         recordsByMachine[row.machine_key] = {
-          slots: sanitizeSlots(row.slots) || {},
+          slots: cleanSlots,
+          pickOrder: sanitizePickOrder(row.pick_order, cleanSlots),
           updatedAt:
             row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
         };
@@ -576,8 +600,10 @@ export async function readStatesBundle(dateKey: string): Promise<{
     const recordsByMachine: Record<string, MachineDayRecord> = {};
     for (const m of settingsRec.settings.machines) {
       const rec = store[buildKey(m.key, dateKey)];
+      const cleanSlots = rec?.slots || {};
       recordsByMachine[m.key] = {
-        slots: rec?.slots || {},
+        slots: cleanSlots,
+        pickOrder: sanitizePickOrder(rec?.pickOrder, cleanSlots),
         updatedAt: rec?.updatedAt || null,
       };
     }
@@ -595,15 +621,17 @@ export async function readSingleState(
     if (!isValidMachine(machineKey, settingsRec.settings)) {
       return { invalidMachine: true };
     }
-    const res = await pgPool.query<{ slots: unknown; updated_at: Date | string }>(
-      'SELECT slots, updated_at FROM schedule_states WHERE machine_key = $1 AND date_key = $2',
+    const res = await pgPool.query<{ slots: unknown; pick_order: unknown; updated_at: Date | string }>(
+      'SELECT slots, pick_order, updated_at FROM schedule_states WHERE machine_key = $1 AND date_key = $2',
       [machineKey, dateKey]
     );
     const row = res.rows[0];
+    const cleanSlots = row ? sanitizeSlots(row.slots) || {} : {};
     return {
       invalidMachine: false,
       record: {
-        slots: row ? sanitizeSlots(row.slots) || {} : {},
+        slots: cleanSlots,
+        pickOrder: row ? sanitizePickOrder(row.pick_order, cleanSlots) : [],
         updatedAt: row
           ? row.updated_at instanceof Date
             ? row.updated_at.toISOString()
@@ -620,10 +648,12 @@ export async function readSingleState(
     }
     const store = readJsonStore();
     const rec = store[buildKey(machineKey, dateKey)];
+    const cleanSlots = rec?.slots || {};
     return {
       invalidMachine: false as const,
       record: {
-        slots: rec?.slots || {},
+        slots: cleanSlots,
+        pickOrder: sanitizePickOrder(rec?.pickOrder, cleanSlots),
         updatedAt: rec?.updatedAt || null,
       },
     };
@@ -638,16 +668,22 @@ export async function toggleSlotAtomic(
   isValidMachine: (mk: string, settings: ScheduleSettings) => boolean
 ): Promise<
   | { invalidMachine: true }
-  | { invalidMachine: false; state: Record<string, boolean>; count: number; updatedAt: string }
+  | {
+      invalidMachine: false;
+      state: Record<string, boolean>;
+      pickOrder: string[];
+      count: number;
+      updatedAt: string;
+    }
 > {
   if (pgPool) {
-    return withPgTransaction(async (client) => {
+    const txRes = await withPgTransaction(async (client) => {
       const settingsRec = await readSettingsWithClient(client);
       if (!isValidMachine(machineKey, settingsRec.settings)) {
         return { invalidMachine: true as const };
       }
-      const existing = await client.query<{ slots: unknown }>(
-        'SELECT slots FROM schedule_states WHERE machine_key = $1 AND date_key = $2 FOR UPDATE',
+      const existing = await client.query<{ slots: unknown; pick_order: unknown }>(
+        'SELECT slots, pick_order FROM schedule_states WHERE machine_key = $1 AND date_key = $2 FOR UPDATE',
         [machineKey, dateKey]
       );
       const current = existing.rows[0] ? sanitizeSlots(existing.rows[0].slots) || {} : {};
@@ -656,23 +692,36 @@ export async function toggleSlotAtomic(
       } else {
         delete current[slotId];
       }
+      const prevOrder = existing.rows[0]
+        ? sanitizePickOrder(existing.rows[0].pick_order, current)
+        : [];
+      const nextOrder = prevOrder.filter((k) => k !== slotId);
+      if (checked) {
+        nextOrder.push(slotId);
+      }
+
       const updatedAt = new Date().toISOString();
       await client.query(
-        `INSERT INTO schedule_states (machine_key, date_key, slots, updated_at)
-         VALUES ($1, $2, $3::jsonb, $4::timestamptz)
+        `INSERT INTO schedule_states (machine_key, date_key, slots, pick_order, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::timestamptz)
          ON CONFLICT (machine_key, date_key) DO UPDATE
            SET slots = EXCLUDED.slots,
+               pick_order = EXCLUDED.pick_order,
                updated_at = EXCLUDED.updated_at`,
-        [machineKey, dateKey, JSON.stringify(current), updatedAt]
+        [machineKey, dateKey, JSON.stringify(current), JSON.stringify(nextOrder), updatedAt]
       );
-      invalidateBundleCache(dateKey);
       return {
         invalidMachine: false as const,
         state: current,
+        pickOrder: nextOrder,
         count: Object.keys(current).length,
         updatedAt,
       };
     });
+    if (!txRes.invalidMachine) {
+      invalidateBundleCache(dateKey);
+    }
+    return txRes;
   }
 
   return withLock(() => {
@@ -682,18 +731,25 @@ export async function toggleSlotAtomic(
     }
     const store = readJsonStore();
     const key = buildKey(machineKey, dateKey);
-    const current = store[key]?.slots ? { ...store[key].slots } : {};
+    const existingRec = store[key];
+    const current = existingRec?.slots ? { ...existingRec.slots } : {};
     if (checked) {
       current[slotId] = true;
     } else {
       delete current[slotId];
     }
+    const prevOrder = sanitizePickOrder(existingRec?.pickOrder, current);
+    const nextOrder = prevOrder.filter((k) => k !== slotId);
+    if (checked) {
+      nextOrder.push(slotId);
+    }
     const updatedAt = new Date().toISOString();
-    store[key] = { slots: current, updatedAt };
+    store[key] = { slots: current, pickOrder: nextOrder, updatedAt };
     writeJsonStore(store);
     return {
       invalidMachine: false as const,
       state: current,
+      pickOrder: nextOrder,
       count: Object.keys(current).length,
       updatedAt,
     };
@@ -705,25 +761,43 @@ export async function saveFullStateAtomic(
   dateKey: string,
   cleanedSlots: Record<string, boolean>,
   isValidMachine: (mk: string, settings: ScheduleSettings) => boolean
-): Promise<{ invalidMachine: true } | { invalidMachine: false; updatedAt: string }> {
+): Promise<{ invalidMachine: true } | { invalidMachine: false; pickOrder: string[]; updatedAt: string }> {
   if (pgPool) {
-    return withPgTransaction(async (client) => {
+    const txRes = await withPgTransaction(async (client) => {
       const settingsRec = await readSettingsWithClient(client);
       if (!isValidMachine(machineKey, settingsRec.settings)) {
         return { invalidMachine: true as const };
       }
+      const existing = await client.query<{ pick_order: unknown }>(
+        'SELECT pick_order FROM schedule_states WHERE machine_key = $1 AND date_key = $2 FOR UPDATE',
+        [machineKey, dateKey]
+      );
+      const nextOrder = existing.rows[0]
+        ? sanitizePickOrder(existing.rows[0].pick_order, cleanedSlots)
+        : [];
+      const orderSet = new Set(nextOrder);
+      for (const sk of Object.keys(cleanedSlots)) {
+        if (cleanedSlots[sk] && !orderSet.has(sk)) {
+          nextOrder.push(sk);
+          orderSet.add(sk);
+        }
+      }
       const updatedAt = new Date().toISOString();
       await client.query(
-        `INSERT INTO schedule_states (machine_key, date_key, slots, updated_at)
-         VALUES ($1, $2, $3::jsonb, $4::timestamptz)
+        `INSERT INTO schedule_states (machine_key, date_key, slots, pick_order, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::timestamptz)
          ON CONFLICT (machine_key, date_key) DO UPDATE
            SET slots = EXCLUDED.slots,
+               pick_order = EXCLUDED.pick_order,
                updated_at = EXCLUDED.updated_at`,
-        [machineKey, dateKey, JSON.stringify(cleanedSlots), updatedAt]
+        [machineKey, dateKey, JSON.stringify(cleanedSlots), JSON.stringify(nextOrder), updatedAt]
       );
-      invalidateBundleCache(dateKey);
-      return { invalidMachine: false as const, updatedAt };
+      return { invalidMachine: false as const, pickOrder: nextOrder, updatedAt };
     });
+    if (!txRes.invalidMachine) {
+      invalidateBundleCache(dateKey);
+    }
+    return txRes;
   }
 
   return withLock(() => {
@@ -732,10 +806,20 @@ export async function saveFullStateAtomic(
       return { invalidMachine: true as const };
     }
     const store = readJsonStore();
+    const key = buildKey(machineKey, dateKey);
+    const existingRec = store[key];
+    const nextOrder = sanitizePickOrder(existingRec?.pickOrder, cleanedSlots);
+    const orderSet = new Set(nextOrder);
+    for (const sk of Object.keys(cleanedSlots)) {
+      if (cleanedSlots[sk] && !orderSet.has(sk)) {
+        nextOrder.push(sk);
+        orderSet.add(sk);
+      }
+    }
     const ts = new Date().toISOString();
-    store[buildKey(machineKey, dateKey)] = { slots: cleanedSlots, updatedAt: ts };
+    store[key] = { slots: cleanedSlots, pickOrder: nextOrder, updatedAt: ts };
     writeJsonStore(store);
-    return { invalidMachine: false as const, updatedAt: ts };
+    return { invalidMachine: false as const, pickOrder: nextOrder, updatedAt: ts };
   });
 }
 
@@ -745,7 +829,7 @@ export async function deleteStateForDay(
   isValidMachine: (mk: string, settings: ScheduleSettings) => boolean
 ): Promise<{ invalidMachine: boolean }> {
   if (pgPool) {
-    return withPgTransaction(async (client) => {
+    const txRes = await withPgTransaction(async (client) => {
       const settingsRec = await readSettingsWithClient(client);
       if (!isValidMachine(machineKey, settingsRec.settings)) {
         return { invalidMachine: true };
@@ -754,9 +838,12 @@ export async function deleteStateForDay(
         'DELETE FROM schedule_states WHERE machine_key = $1 AND date_key = $2',
         [machineKey, dateKey]
       );
-      invalidateBundleCache(dateKey);
       return { invalidMachine: false };
     });
+    if (!txRes.invalidMachine) {
+      invalidateBundleCache(dateKey);
+    }
+    return txRes;
   }
 
   return withLock(() => {

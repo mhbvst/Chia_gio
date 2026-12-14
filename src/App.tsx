@@ -301,7 +301,7 @@ export default function App() {
           const clean: Record<string, string[]> = {};
           for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
             if (Array.isArray(v)) {
-              clean[k] = v.filter((x): x is string => typeof x === 'string').slice(-40);
+              clean[k] = v.filter((x): x is string => typeof x === 'string').slice(-500);
             }
           }
           return clean;
@@ -315,6 +315,11 @@ export default function App() {
   const lastStatesByDateRef = useRef<
     Record<string, Record<MachineKey, Record<string, boolean>>>
   >({});
+  const mutationSeqRef = useRef(0);
+  const latestToggleSeqByCtxRef = useRef<Record<string, number>>({});
+  const viewedDateKeyRef = useRef(viewedDateKey);
+  viewedDateKeyRef.current = viewedDateKey;
+  const floatingClockOpenRef = useRef(false);
   const [loadingStates, setLoadingStates] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pendingSlots, setPendingSlots] = useState<Record<string, boolean>>({});
@@ -448,6 +453,7 @@ export default function App() {
       return;
     }
     syncInFlightRef.current = true;
+    const startMutationSeq = mutationSeqRef.current;
     if (!silent) {
       setLoadingStates(true);
       setLoadError(null);
@@ -455,6 +461,12 @@ export default function App() {
     try {
       const data = await fetchStatesForDate(dk);
       silentFailStreakRef.current = 0;
+
+      // If user clicked a slot while this background poll was in flight, skip stale poll overwrite
+      if (silent && mutationSeqRef.current !== startMutationSeq) {
+        return;
+      }
+
       if (typeof data?.today === 'string' && data.today) {
         setTodayKey(data.today);
       }
@@ -463,9 +475,14 @@ export default function App() {
         setDateInput(data.dateKey);
       }
       const nextStates: Record<string, Record<string, boolean>> = {};
+      const nextServerOrders: Record<string, string[]> = {};
       if (data.machines && typeof data.machines === 'object') {
         for (const mk of Object.keys(data.machines)) {
           nextStates[mk] = data.machines[mk]?.state || {};
+          const rawOrder = data.machines[mk]?.pickOrder;
+          if (Array.isArray(rawOrder)) {
+            nextServerOrders[mk] = rawOrder.filter((x): x is string => typeof x === 'string');
+          }
         }
       }
       const resolvedDk = typeof data?.dateKey === 'string' && data.dateKey ? data.dateKey : dk;
@@ -480,18 +497,35 @@ export default function App() {
             const curState = nextStates[mk] || {};
             const existingOrder = prevHist[ctxKey] || [];
             let updatedOrder = existingOrder.filter((sk) => Boolean(curState[sk]));
-            if (updatedOrder.length !== existingOrder.length) changed = true;
-            if (prevForDate) {
-              const oldState = prevForDate[mk] || {};
-              for (const sk of Object.keys(curState)) {
-                if (curState[sk] && !oldState[sk] && updatedOrder[updatedOrder.length - 1] !== sk) {
-                  updatedOrder = [...updatedOrder.filter((x) => x !== sk), sk];
-                  changed = true;
+            const serverOrder = nextServerOrders[mk];
+
+            if (serverOrder && serverOrder.length > 0) {
+              // Server pickOrder is authoritative across all devices/tabs: place after any legacy local picks
+              const serverSet = new Set(serverOrder);
+              const legacyPrefix = updatedOrder.filter((sk) => !serverSet.has(sk));
+              const merged = [...legacyPrefix, ...serverOrder.filter((sk) => Boolean(curState[sk]))];
+              if (
+                merged.length !== existingOrder.length ||
+                merged.some((v, idx) => existingOrder[idx] !== v)
+              ) {
+                updatedOrder = merged;
+                changed = true;
+              }
+            } else {
+              if (updatedOrder.length !== existingOrder.length) changed = true;
+              if (prevForDate) {
+                const oldState = prevForDate[mk] || {};
+                for (const sk of Object.keys(curState)) {
+                  if (curState[sk] && !oldState[sk] && updatedOrder[updatedOrder.length - 1] !== sk) {
+                    updatedOrder = [...updatedOrder.filter((x) => x !== sk), sk];
+                    changed = true;
+                  }
                 }
               }
             }
+
             if (updatedOrder.length > 0) {
-              nextHist[ctxKey] = updatedOrder.slice(-40);
+              nextHist[ctxKey] = updatedOrder.slice(-500);
             } else if (nextHist[ctxKey]) {
               delete nextHist[ctxKey];
               changed = true;
@@ -579,7 +613,9 @@ export default function App() {
     };
   }, [isInviteGuestMode, loadDateStates]);
 
-  // Periodic background sync (15-19s jittered + exponential backoff on error + focus sync)
+  floatingClockOpenRef.current = floatingClockOpen;
+
+  // Periodic background sync (15-19s jittered + exponential backoff on error + focus sync + floating clock sync)
   useEffect(() => {
     if (isInviteGuestMode) return;
     let timerId: number | null = null;
@@ -592,7 +628,7 @@ export default function App() {
       const jitterMs = Math.floor(Math.random() * 4_000);
       timerId = window.setTimeout(async () => {
         if (cancelled) return;
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' || floatingClockOpenRef.current) {
           await loadDateStates(viewedDateKey, true);
         }
         scheduleNext();
@@ -613,6 +649,12 @@ export default function App() {
       window.removeEventListener('focus', handleFocus);
     };
   }, [isInviteGuestMode, viewedDateKey, loadDateStates]);
+
+  useEffect(() => {
+    if (floatingClockOpen && !isInviteGuestMode) {
+      void loadDateStates(viewedDateKey, true);
+    }
+  }, [floatingClockOpen, isInviteGuestMode, viewedDateKey, loadDateStates]);
 
   // ===== Derived date & session stats =====
   const dateRelation = compareDateWithToday(viewedDateKey, todayKey);
@@ -848,14 +890,16 @@ export default function App() {
       return;
     }
     const slotKey = `${session}:${row.stt}`;
-    const mk = activeMachine;
+    const mk = activeMachineConfig.key;
     const dk = viewedDateKey;
     const ctxKey = `${dk}__${mk}`;
+    const opSeq = ++mutationSeqRef.current;
+    latestToggleSeqByCtxRef.current[ctxKey] = opSeq;
 
     const updatePickOrder = (isChecked: boolean) => {
       setPickedOrderByCtx((prevHist) => {
         const list = (prevHist[ctxKey] || []).filter((k) => k !== slotKey);
-        const updated = isChecked ? [...list, slotKey].slice(-40) : list;
+        const updated = isChecked ? [...list, slotKey].slice(-500) : list;
         const nextHist = { ...prevHist };
         if (updated.length > 0) nextHist[ctxKey] = updated;
         else delete nextHist[ctxKey];
@@ -881,11 +925,33 @@ export default function App() {
 
     try {
       const res = await toggleSlot(mk, dk, slotKey, checked);
-      setStatesByMachine((prev) => {
-        const nextAll = { ...prev, [mk]: res.state };
-        lastStatesByDateRef.current[dk] = nextAll;
-        return nextAll;
-      });
+      if (latestToggleSeqByCtxRef.current[ctxKey] === opSeq) {
+        setStatesByMachine((prev) => {
+          const nextAll = { ...prev, [mk]: res.state };
+          lastStatesByDateRef.current[dk] = nextAll;
+          return nextAll;
+        });
+        if (Array.isArray(res.pickOrder)) {
+          const cleanServerOrder = res.pickOrder.filter(
+            (sk): sk is string => typeof sk === 'string' && Boolean(res.state[sk])
+          );
+          setPickedOrderByCtx((prevHist) => {
+            const existing = (prevHist[ctxKey] || []).filter((sk) => Boolean(res.state[sk]));
+            const serverSet = new Set(cleanServerOrder);
+            const legacyPrefix = existing.filter((sk) => !serverSet.has(sk));
+            const merged = [...legacyPrefix, ...cleanServerOrder].slice(-500);
+            const nextHist = { ...prevHist };
+            if (merged.length > 0) nextHist[ctxKey] = merged;
+            else delete nextHist[ctxKey];
+            try {
+              localStorage.setItem(PICK_ORDER_STORAGE_KEY, JSON.stringify(nextHist));
+            } catch {
+              // Ignore storage errors
+            }
+            return nextHist;
+          });
+        }
+      }
     } catch (err) {
       setStatesByMachine((prev) => {
         const reverted = { ...(prev[mk] || {}) };
@@ -1152,19 +1218,40 @@ export default function App() {
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== DISPLAY_SETTINGS_STORAGE_KEY || !e.newValue) return;
-      try {
-        const parsed = JSON.parse(e.newValue) as Partial<TableDisplaySettings>;
-        if (parsed && typeof parsed === 'object') {
-          setDisplaySettings(normalizeDisplaySettings(parsed));
+      if (e.key === DISPLAY_SETTINGS_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue) as Partial<TableDisplaySettings>;
+          if (parsed && typeof parsed === 'object') {
+            setDisplaySettings(normalizeDisplaySettings(parsed));
+          }
+        } catch {
+          // Ignore malformed cross-tab value
         }
-      } catch {
-        // Ignore malformed cross-tab value
+        return;
+      }
+      if (e.key === PICK_ORDER_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const clean: Record<string, string[]> = {};
+            for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+              if (Array.isArray(v)) {
+                clean[k] = v.filter((x): x is string => typeof x === 'string').slice(-500);
+              }
+            }
+            setPickedOrderByCtx(clean);
+            if (!isInviteGuestMode) {
+              void loadDateStates(viewedDateKeyRef.current, true);
+            }
+          }
+        } catch {
+          // Ignore malformed cross-tab value
+        }
       }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [isInviteGuestMode, loadDateStates]);
 
   const handleChangeDisplaySettings = useCallback(
     (nextOrUpdater: React.SetStateAction<TableDisplaySettings>) => {
@@ -2409,6 +2496,7 @@ export default function App() {
           lastPickedStart={lastPickedStart}
           lastPickTone={lastPickStatus.tone}
           isToday={isToday}
+          viewedDateKey={viewedDateKey}
           onOpenStateChange={setFloatingClockOpen}
           onNotify={pushToast}
         />

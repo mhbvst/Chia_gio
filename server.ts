@@ -272,7 +272,7 @@ async function startServer() {
       const { settingsRec, recordsByMachine } = await readStatesBundle(dk);
       const machines: Record<
         string,
-        { state: Record<string, boolean>; count: number; updatedAt: string | null }
+        { state: Record<string, boolean>; pickOrder: string[]; count: number; updatedAt: string | null }
       > = {};
 
       for (const machineMeta of settingsRec.settings.machines) {
@@ -281,6 +281,7 @@ async function startServer() {
         const state = rec?.slots || {};
         machines[mk] = {
           state,
+          pickOrder: rec?.pickOrder || [],
           count: Object.values(state).filter(Boolean).length,
           updatedAt: rec?.updatedAt || null,
         };
@@ -392,6 +393,7 @@ async function startServer() {
         today,
         isToday: dk === today,
         state,
+        pickOrder: readRes.record.pickOrder,
         count: Object.values(state).filter(Boolean).length,
         updatedAt: readRes.record.updatedAt,
       });
@@ -439,6 +441,7 @@ async function startServer() {
         machineKey: mk,
         dateKey: dk,
         state: result.state,
+        pickOrder: result.pickOrder,
         count: result.count,
         updatedAt: result.updatedAt,
       });
@@ -483,6 +486,7 @@ async function startServer() {
         machineKey: mk,
         dateKey: dk,
         state: cleaned,
+        pickOrder: saveRes.pickOrder,
         count: Object.keys(cleaned).length,
         updatedAt: saveRes.updatedAt,
       });

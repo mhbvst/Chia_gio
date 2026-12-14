@@ -7,7 +7,13 @@ import React, {
   useState,
 } from 'react';
 import { GripHorizontal, X } from 'lucide-react';
-import { describeLastPickOffsetVN, formatTimeVN, getVNNowParts } from '../utils/vnTime';
+import {
+  describeLastPickOffsetVN,
+  formatTimeVN,
+  getVNNowParts,
+  nowSecondsVN,
+  parseHHMM,
+} from '../utils/vnTime';
 
 export interface MultitaskingClockPipHandle {
   toggle: () => void;
@@ -18,6 +24,7 @@ interface MultitaskingClockPipProps {
   lastPickedStart: string | null;
   lastPickTone: 'empty' | 'neutral' | 'now' | 'past' | 'overdue' | 'upcoming';
   isToday: boolean;
+  viewedDateKey?: string;
   onOpenStateChange?: (open: boolean) => void;
   onNotify?: (type: 'info' | 'error' | 'success', message: string) => void;
 }
@@ -63,10 +70,26 @@ function getLastPickClass(
   }
 }
 
+function resolveLivePickTone(
+  lastPickedStart: string | null,
+  isToday: boolean,
+  now: Date,
+  fallbackTone: MultitaskingClockPipProps['lastPickTone']
+): MultitaskingClockPipProps['lastPickTone'] {
+  if (!lastPickedStart) return 'empty';
+  if (!isToday) return 'neutral';
+  const tMin = parseHHMM(lastPickedStart);
+  if (tMin === null) return fallbackTone;
+  const deltaSec = tMin * 60 - nowSecondsVN(now);
+  if (deltaSec > 3) return 'upcoming';
+  if (deltaSec >= 0) return 'past';
+  return 'overdue';
+}
+
 export const MultitaskingClockPip = forwardRef<
   MultitaskingClockPipHandle,
   MultitaskingClockPipProps
->(({ machineName, lastPickedStart, lastPickTone, isToday, onOpenStateChange, onNotify }, ref) => {
+>(({ machineName, lastPickedStart, lastPickTone, isToday, viewedDateKey, onOpenStateChange, onNotify }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -93,8 +116,9 @@ export const MultitaskingClockPip = forwardRef<
     lastPickedStart,
     lastPickTone,
     isToday,
+    viewedDateKey,
   });
-  latestPropsRef.current = { machineName, lastPickedStart, lastPickTone, isToday };
+  latestPropsRef.current = { machineName, lastPickedStart, lastPickTone, isToday, viewedDateKey };
 
   const drawClockFrame = useCallback(() => {
     const canvas = canvasRef.current;
@@ -105,14 +129,16 @@ export const MultitaskingClockPip = forwardRef<
     const {
       machineName: curMachine,
       lastPickedStart: picked,
-      lastPickTone: tone,
+      lastPickTone: fallbackTone,
       isToday: todayFlag,
+      viewedDateKey: curDateKey,
     } = latestPropsRef.current;
     const now = new Date();
     const liveTime = formatTimeVN(now);
     const vnParts = getVNNowParts(now);
     const shiftText = vnParts.hh >= 12 ? 'Ca chiều' : 'Ca sáng';
-    const telemetry = describeLastPickOffsetVN(picked, todayFlag, undefined, now);
+    const telemetry = describeLastPickOffsetVN(picked, todayFlag, curDateKey, now);
+    const tone = resolveLivePickTone(picked, todayFlag, now, fallbackTone);
     setNowDate(now);
 
     // Background
@@ -173,12 +199,19 @@ export const MultitaskingClockPip = forwardRef<
     ctx.fillStyle = pickColor;
     ctx.font = '800 46px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText(picked || '--:--', CANVAS_W - 32, 200);
+
+    const videoTrack = streamRef.current?.getVideoTracks?.()[0] as
+      | (MediaStreamTrack & { requestFrame?: () => void })
+      | undefined;
+    if (videoTrack && typeof videoTrack.requestFrame === 'function') {
+      videoTrack.requestFrame();
+    }
   }, []);
 
   // Redraw immediately when relevant props change and tick every 1s while active
   useEffect(() => {
     drawClockFrame();
-  }, [machineName, lastPickedStart, lastPickTone, isToday, drawClockFrame]);
+  }, [machineName, lastPickedStart, lastPickTone, isToday, viewedDateKey, drawClockFrame]);
 
   useEffect(() => {
     if (!pipActive && !fallbackOpen) return;
@@ -354,8 +387,9 @@ export const MultitaskingClockPip = forwardRef<
       {fallbackOpen && (() => {
         const vnParts = getVNNowParts(nowDate);
         const shiftText = vnParts.hh >= 12 ? 'Ca chiều' : 'Ca sáng';
-        const telemetry = describeLastPickOffsetVN(lastPickedStart, isToday, undefined, nowDate);
-        const pickColorCls = getLastPickClass(lastPickedStart, lastPickTone);
+        const telemetry = describeLastPickOffsetVN(lastPickedStart, isToday, viewedDateKey, nowDate);
+        const liveTone = resolveLivePickTone(lastPickedStart, isToday, nowDate, lastPickTone);
+        const pickColorCls = getLastPickClass(lastPickedStart, liveTone);
         return (
           <div
             ref={popupCardRef}

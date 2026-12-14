@@ -23,6 +23,7 @@ interface LocalAuthRecord {
 
 interface LocalDayRecord {
   slots: Record<string, boolean>;
+  pickOrder: string[];
   updatedAt: string | null;
 }
 
@@ -100,33 +101,60 @@ function writeSettingsRecord(settings: ScheduleSettings): string {
   return updatedAt;
 }
 
+function sanitizeLocalPickOrder(raw: unknown, slots: Record<string, boolean>): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const reversed: string[] = [];
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const k = raw[i];
+    if (typeof k !== 'string' || !SLOT_KEY_RE.test(k)) continue;
+    if (!slots[k] || seen.has(k)) continue;
+    seen.add(k);
+    reversed.push(k);
+  }
+  return reversed.reverse();
+}
+
 function readDayRecord(machineKey: MachineKey, dateKey: string): LocalDayRecord {
   try {
     const raw = window.localStorage.getItem(`${STATE_PREFIX}${dateKey}__${machineKey}`);
     if (raw) {
-      const parsed = JSON.parse(raw) as { slots?: Record<string, unknown>; updatedAt?: string };
+      const parsed = JSON.parse(raw) as {
+        slots?: Record<string, unknown>;
+        pickOrder?: unknown;
+        updatedAt?: string;
+      };
       const cleaned: Record<string, boolean> = {};
       if (parsed?.slots && typeof parsed.slots === 'object') {
         for (const [k, v] of Object.entries(parsed.slots)) {
           if (SLOT_KEY_RE.test(k) && v === true) cleaned[k] = true;
         }
       }
-      return { slots: cleaned, updatedAt: parsed?.updatedAt || null };
+      return {
+        slots: cleaned,
+        pickOrder: sanitizeLocalPickOrder(parsed?.pickOrder, cleaned),
+        updatedAt: parsed?.updatedAt || null,
+      };
     }
   } catch {
     // ignore
   }
-  return { slots: {}, updatedAt: null };
+  return { slots: {}, pickOrder: [], updatedAt: null };
 }
 
-function writeDayRecord(machineKey: MachineKey, dateKey: string, slots: Record<string, boolean>): string {
+function writeDayRecord(
+  machineKey: MachineKey,
+  dateKey: string,
+  slots: Record<string, boolean>,
+  pickOrder: string[]
+): string {
   const updatedAt = new Date().toISOString();
   const key = `${STATE_PREFIX}${dateKey}__${machineKey}`;
   try {
     if (Object.keys(slots).length === 0) {
       window.localStorage.removeItem(key);
     } else {
-      window.localStorage.setItem(key, JSON.stringify({ slots, updatedAt }));
+      window.localStorage.setItem(key, JSON.stringify({ slots, pickOrder, updatedAt }));
     }
   } catch {
     // ignore
@@ -245,6 +273,7 @@ export const localStoreAdapter = {
       const rec = readDayRecord(meta.key, dk);
       machines[meta.key] = {
         state: rec.slots,
+        pickOrder: rec.pickOrder,
         count: Object.values(rec.slots).filter(Boolean).length,
         updatedAt: rec.updatedAt,
       };
@@ -265,7 +294,13 @@ export const localStoreAdapter = {
     dateKey: string,
     slotId: string,
     checked: boolean
-  ): Promise<{ ok: boolean; state: Record<string, boolean>; count: number; updatedAt: string }> {
+  ): Promise<{
+    ok: boolean;
+    state: Record<string, boolean>;
+    pickOrder: string[];
+    count: number;
+    updatedAt: string;
+  }> {
     const mk = String(machineKey || '').trim().toUpperCase();
     const dk = normDateKey(dateKey);
     if (!dk) throw makeError('Định dạng ngày không hợp lệ.', 400);
@@ -277,11 +312,14 @@ export const localStoreAdapter = {
     if (!MACHINE_KEY_RE.test(mk) || !settings.machines.some((m) => m.key === mk)) {
       throw makeError('Mã máy chụp không hợp lệ.', 400);
     }
-    const cur = readDayRecord(mk, dk).slots;
+    const existing = readDayRecord(mk, dk);
+    const cur = { ...existing.slots };
     if (checked) cur[slotId] = true;
     else delete cur[slotId];
-    const updatedAt = writeDayRecord(mk, dk, cur);
-    return { ok: true, state: cur, count: Object.keys(cur).length, updatedAt };
+    const nextOrder = sanitizeLocalPickOrder(existing.pickOrder, cur).filter((k) => k !== slotId);
+    if (checked) nextOrder.push(slotId);
+    const updatedAt = writeDayRecord(mk, dk, cur, nextOrder);
+    return { ok: true, state: cur, pickOrder: nextOrder, count: Object.keys(cur).length, updatedAt };
   },
 
   async resetMachineDay(
@@ -297,7 +335,7 @@ export const localStoreAdapter = {
     if (!MACHINE_KEY_RE.test(mk) || !settings.machines.some((m) => m.key === mk)) {
       throw makeError('Mã máy chụp không hợp lệ.', 400);
     }
-    writeDayRecord(mk, dk, {});
+    writeDayRecord(mk, dk, {}, []);
     return { ok: true };
   },
 

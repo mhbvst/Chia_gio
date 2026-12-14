@@ -4,6 +4,7 @@ import { localStoreAdapter } from './localStoreAdapter';
 
 export interface MachineStatePayload {
   state: Record<string, boolean>;
+  pickOrder?: string[];
   count: number;
   updatedAt: string | null;
 }
@@ -122,7 +123,13 @@ export async function toggleSlot(
   dateKey: string,
   slotId: string,
   checked: boolean
-): Promise<{ ok: boolean; state: Record<string, boolean>; count: number; updatedAt: string }> {
+): Promise<{
+  ok: boolean;
+  state: Record<string, boolean>;
+  pickOrder?: string[];
+  count: number;
+  updatedAt: string;
+}> {
   return withBackendOrStatic(
     async () =>
       parseJson(
