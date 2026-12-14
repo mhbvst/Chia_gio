@@ -20,6 +20,7 @@ import {
   readSettingsRecord,
   readSingleState,
   readStatesBundle,
+  readStatesRange,
   sanitizeSlots,
   saveFullStateAtomic,
   toggleSlotAtomic,
@@ -299,6 +300,79 @@ async function startServer() {
     } catch (err) {
       console.error('GET /api/states error:', err instanceof Error ? err.message : err);
       res.status(500).json({ ok: false, message: 'Không thể tải dữ liệu từ cơ sở dữ liệu.' });
+    }
+  });
+
+  // GET /api/dashboard?from=yyyy-MM-dd&to=yyyy-MM-dd
+  app.get('/api/dashboard', async (req, res) => {
+    const today = todayKey();
+    const rawTo = req.query.to ? normDateKey(req.query.to) : today;
+    if (!rawTo) {
+      res.status(400).json({ ok: false, message: 'Ngày kết thúc không hợp lệ (yyyy-MM-dd).' });
+      return;
+    }
+
+    const toDateObj = new Date(`${rawTo}T00:00:00.000Z`);
+    let rawFrom = req.query.from ? normDateKey(req.query.from) : null;
+    if (req.query.from && !rawFrom) {
+      res.status(400).json({ ok: false, message: 'Ngày bắt đầu không hợp lệ (yyyy-MM-dd).' });
+      return;
+    }
+    if (!rawFrom) {
+      const d = new Date(toDateObj.getTime() - 6 * 86_400_000);
+      rawFrom = d.toISOString().slice(0, 10);
+    }
+
+    if (rawFrom > rawTo) {
+      res.status(400).json({ ok: false, message: 'Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc.' });
+      return;
+    }
+
+    const fromDateObj = new Date(`${rawFrom}T00:00:00.000Z`);
+    const spanDays = Math.round((toDateObj.getTime() - fromDateObj.getTime()) / 86_400_000) + 1;
+    if (spanDays > 90) {
+      res.status(400).json({ ok: false, message: 'Khoảng thời gian thống kê tối đa 90 ngày mỗi lần truy vấn.' });
+      return;
+    }
+
+    try {
+      const { settingsRec, recordsByDate } = await readStatesRange(rawFrom, rawTo);
+      const days: Array<{
+        dateKey: string;
+        machines: Record<string, { state: Record<string, boolean>; count: number; updatedAt: string | null }>;
+      }> = [];
+
+      for (let i = 0; i < spanDays; i++) {
+        const curDk = new Date(fromDateObj.getTime() + i * 86_400_000).toISOString().slice(0, 10);
+        const dayRecords = recordsByDate[curDk] || {};
+        const machines: Record<
+          string,
+          { state: Record<string, boolean>; count: number; updatedAt: string | null }
+        > = {};
+        for (const machineMeta of settingsRec.settings.machines) {
+          const mk = machineMeta.key;
+          const rec = dayRecords[mk];
+          const state = rec?.slots || {};
+          machines[mk] = {
+            state,
+            count: Object.values(state).filter(Boolean).length,
+            updatedAt: rec?.updatedAt || null,
+          };
+        }
+        days.push({ dateKey: curDk, machines });
+      }
+
+      res.json({
+        ok: true,
+        from: rawFrom,
+        to: rawTo,
+        today,
+        days,
+        settings: settingsRec.settings,
+      });
+    } catch (err) {
+      console.error('GET /api/dashboard error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ ok: false, message: 'Không thể tải dữ liệu thống kê dashboard.' });
     }
   });
 

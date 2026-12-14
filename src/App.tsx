@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Calendar,
   CalendarCheck,
   ChevronLeft,
@@ -92,6 +93,7 @@ import {
   MultitaskingClockPip,
   MultitaskingClockPipHandle,
 } from './components/MultitaskingClockPip';
+import { DashboardView } from './components/DashboardView';
 import { exportScheduleExcel } from './utils/excelExport';
 import { exportSchedulePdf } from './utils/pdfExport';
 
@@ -265,7 +267,7 @@ export default function App() {
   });
 
   // ===== Active Workspace Section & Sidebar state =====
-  const [activeSection, setActiveSection] = useState<'schedule' | 'relax'>(() =>
+  const [activeSection, setActiveSection] = useState<'schedule' | 'dashboard' | 'relax'>(() =>
     initialInviteCtx.isInviteGuest ? 'relax' : 'schedule'
   );
   const [relaxMounted, setRelaxMounted] = useState(() => initialInviteCtx.isInviteGuest);
@@ -1602,7 +1604,7 @@ export default function App() {
             )}
             <div className="space-y-1.5" role="tablist" aria-label="Danh sách máy X-quang">
               {dynamicMachines.map((m) => {
-                const isActive = activeMachine === m.key;
+                const isActive = activeSection === 'schedule' && activeMachine === m.key;
                 const isTabLocked = lockedMachine !== null && lockedMachine !== m.key;
                 const count = checkedCounts[m.key];
                 const totalCap = totalSlotsByMachine[m.key];
@@ -1657,7 +1659,41 @@ export default function App() {
             </div>
           </div>
 
-          {/* Group 2: Operations & View */}
+          {/* Group 2: Analytics Dashboard */}
+          <div>
+            {!compact && (
+              <div className="px-2.5 mb-2 text-[11px] font-bold tracking-wider text-[#334155] dark:text-slate-400 uppercase">
+                Thống kê
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('dashboard');
+                setMobileSidebarOpen(false);
+              }}
+              aria-current={activeSection === 'dashboard' ? 'page' : undefined}
+              title="Dashboard tổng hợp số liệu"
+              className={`w-full flex items-center ${
+                compact ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
+              } rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                activeSection === 'dashboard'
+                  ? 'bg-[#DCEBFF] dark:bg-sky-950/60 text-[#083578] dark:text-sky-200 border border-[#93BCEB] dark:border-sky-800'
+                  : 'text-[#0F172A] dark:text-slate-300 hover:bg-[#EEF4FB] dark:hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3
+                className={`w-4 h-4 shrink-0 ${
+                  activeSection === 'dashboard'
+                    ? 'text-[#0D4EA6] dark:text-sky-400'
+                    : 'text-[#0D4EA6] dark:text-sky-400'
+                }`}
+              />
+              {!compact && <span className="truncate">Dashboard số liệu</span>}
+            </button>
+          </div>
+
+          {/* Group 3: Operations & View */}
           <div>
             {!compact && (
               <div className="px-2.5 mb-2 text-[11px] font-bold tracking-wider text-[#334155] dark:text-slate-400 uppercase">
@@ -1855,16 +1891,26 @@ export default function App() {
                   </span>
                   <span aria-hidden="true">/</span>
                   <span className="truncate">
-                    {activeSection === 'relax' ? 'Giải trí' : 'Quản lý lịch giờ chụp'}
+                    {activeSection === 'relax'
+                      ? 'Giải trí'
+                      : activeSection === 'dashboard'
+                      ? 'Thống kê & Báo cáo'
+                      : 'Quản lý lịch giờ chụp'}
                   </span>
                   <span aria-hidden="true">/</span>
                   <span className="font-bold text-[#0F172A] dark:text-slate-200 truncate">
-                    {activeSection === 'relax' ? 'Thư giãn | Relax' : activeMachineConfig.name}
+                    {activeSection === 'relax'
+                      ? 'Thư giãn | Relax'
+                      : activeSection === 'dashboard'
+                      ? 'Dashboard số liệu'
+                      : activeMachineConfig.name}
                   </span>
                 </div>
                 <h1 className="text-base sm:text-[17px] font-extrabold tracking-tight text-[#083578] dark:text-slate-100 truncate">
                   {activeSection === 'relax'
                     ? 'Menu Thư giãn – Relax & Play'
+                    : activeSection === 'dashboard'
+                    ? 'Dashboard Tổng hợp Số liệu'
                     : 'Hệ thống Điều phối Lịch Chụp X-quang'}
                 </h1>
               </div>
@@ -1877,6 +1923,7 @@ export default function App() {
                 onSelectDate={(dk) => {
                   if (!dk) return;
                   setDateInput(dk);
+                  setActiveSection('schedule');
                   void loadDateStates(dk, false);
                 }}
               />
@@ -1973,7 +2020,21 @@ export default function App() {
               />
             </div>
           )}
-          {!isInviteGuestMode && activeSection !== 'relax' && (
+          {!isInviteGuestMode && activeSection === 'dashboard' && (
+            <div className="no-print">
+              <DashboardView
+                todayKey={todayKey}
+                scheduleSettings={scheduleSettings}
+                onOpenScheduleDate={(dk) => {
+                  setDateInput(dk);
+                  setActiveSection('schedule');
+                  void loadDateStates(dk, false);
+                }}
+                onNotify={pushToast}
+              />
+            </div>
+          )}
+          {!isInviteGuestMode && activeSection === 'schedule' && (
           <div className="max-w-[1360px] mx-auto space-y-3.5">
             {/* ===== Radiology Department Hero Banner ===== */}
             {(() => {

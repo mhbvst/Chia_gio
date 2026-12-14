@@ -611,6 +611,70 @@ export async function readStatesBundle(dateKey: string): Promise<{
   });
 }
 
+export async function readStatesRange(
+  fromDateKey: string,
+  toDateKey: string
+): Promise<{
+  settingsRec: SettingsRecord;
+  recordsByDate: Record<string, Record<string, MachineDayRecord>>;
+}> {
+  if (pgPool) {
+    const settingsRec = await readSettingsRecord();
+    const keys = settingsRec.settings.machines.map((m) => m.key);
+    const res = await pgPool.query<{
+      date_key: string;
+      machine_key: string;
+      slots: unknown;
+      pick_order: unknown;
+      updated_at: Date | string;
+    }>(
+      `SELECT date_key, machine_key, slots, pick_order, updated_at
+       FROM schedule_states
+       WHERE date_key >= $1 AND date_key <= $2
+         AND machine_key = ANY($3::text[])
+       ORDER BY date_key ASC`,
+      [fromDateKey, toDateKey, keys]
+    );
+
+    const recordsByDate: Record<string, Record<string, MachineDayRecord>> = {};
+    for (const row of res.rows) {
+      if (!recordsByDate[row.date_key]) {
+        recordsByDate[row.date_key] = {};
+      }
+      const cleanSlots = sanitizeSlots(row.slots) || {};
+      recordsByDate[row.date_key][row.machine_key] = {
+        slots: cleanSlots,
+        pickOrder: sanitizePickOrder(row.pick_order, cleanSlots),
+        updatedAt:
+          row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      };
+    }
+    return { settingsRec, recordsByDate };
+  }
+
+  return withLock(() => {
+    const store = readJsonStore();
+    const settingsRec = readJsonSettingsRecord();
+    const recordsByDate: Record<string, Record<string, MachineDayRecord>> = {};
+    const validMachines = new Set(settingsRec.settings.machines.map((m) => m.key));
+
+    for (const [k, rec] of Object.entries(store)) {
+      const m = k.match(/^STATE_(\d{4}-\d{2}-\d{2})_(.+)$/);
+      if (!m) continue;
+      const [, dk, mk] = m;
+      if (dk < fromDateKey || dk > toDateKey || !validMachines.has(mk)) continue;
+      if (!recordsByDate[dk]) recordsByDate[dk] = {};
+      const cleanSlots = sanitizeSlots(rec?.slots) || {};
+      recordsByDate[dk][mk] = {
+        slots: cleanSlots,
+        pickOrder: sanitizePickOrder(rec?.pickOrder, cleanSlots),
+        updatedAt: rec?.updatedAt || null,
+      };
+    }
+    return { settingsRec, recordsByDate };
+  });
+}
+
 export async function readSingleState(
   machineKey: string,
   dateKey: string,

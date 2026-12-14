@@ -19,6 +19,20 @@ export interface StatesResponse {
   settingsUpdatedAt?: string | null;
 }
 
+export interface DashboardDayEntry {
+  dateKey: string;
+  machines: Record<MachineKey, { state: Record<string, boolean>; count: number; updatedAt: string | null }>;
+}
+
+export interface DashboardRangeResponse {
+  ok: boolean;
+  from: string;
+  to: string;
+  today: string;
+  days: DashboardDayEntry[];
+  settings?: ScheduleSettings;
+}
+
 export interface AuthStatusResponse {
   ok: boolean;
   configured: boolean;
@@ -115,6 +129,20 @@ export async function fetchStatesForDate(dateKey?: string): Promise<StatesRespon
   return withBackendOrStatic(
     async () => fetchJsonWithRetry(`/api/states${q}`),
     () => localStoreAdapter.fetchStatesForDate(dateKey)
+  );
+}
+
+export async function fetchDashboardRange(
+  fromDateKey?: string,
+  toDateKey?: string
+): Promise<DashboardRangeResponse> {
+  const params = new URLSearchParams();
+  if (fromDateKey) params.set('from', fromDateKey);
+  if (toDateKey) params.set('to', toDateKey);
+  const qs = params.toString();
+  return withBackendOrStatic(
+    async () => fetchJsonWithRetry(`/api/dashboard${qs ? `?${qs}` : ''}`),
+    () => localStoreAdapter.fetchDashboardRange(fromDateKey, toDateKey)
   );
 }
 

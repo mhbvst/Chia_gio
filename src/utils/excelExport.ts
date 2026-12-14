@@ -369,3 +369,258 @@ export function exportScheduleExcel(
 
   return { fileName, rowCount: (rowsOverride || machine.rows).length };
 }
+
+function excelColName(index1Based: number): string {
+  let n = index1Based;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+export interface DashboardExportRow {
+  dateKey: string;
+  weekdayLabel: string;
+  machineCounts: Record<string, number>;
+  morningCount: number;
+  afternoonCount: number;
+  totalChecked: number;
+  totalCapacity: number;
+  utilizationPct: number;
+  lastUpdatedLabel: string;
+}
+
+export function exportDashboardExcel(params: {
+  fromDateKey: string;
+  toDateKey: string;
+  filterLabel: string;
+  machines: Array<{ key: string; name: string }>;
+  rows: DashboardExportRow[];
+  totals: {
+    machineCounts: Record<string, number>;
+    morningCount: number;
+    afternoonCount: number;
+    totalChecked: number;
+    totalCapacity: number;
+    utilizationPct: number;
+  };
+}): { fileName: string; rowCount: number } {
+  const { fromDateKey, toDateKey, filterLabel, machines, rows, totals } = params;
+  const enc = new TextEncoder();
+  const exportedAt = formatTimeVN(new Date());
+
+  // Columns: STT, Ngày, Thứ, ...machines, Ca Sáng, Ca Chiều, Tổng ca, Công suất, Tỷ lệ (%), Cập nhật cuối
+  const colCount = 9 + machines.length;
+  const lastCol = excelColName(colCount);
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Dashboard So lieu" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="5">
+    <font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+    <font><b/><sz val="13"/><color rgb="FF083578"/><name val="Calibri"/></font>
+    <font><sz val="10"/><color rgb="FF334155"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF083578"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="6">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFDCEBFF"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFEEF4FB"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFD0E4FF"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FBFF"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFB6CBE3"/></left>
+      <right style="thin"><color rgb="FFB6CBE3"/></right>
+      <top style="thin"><color rgb="FFB6CBE3"/></top>
+      <bottom style="thin"><color rgb="FFB6CBE3"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+  </cellStyleXfs>
+  <cellXfs count="7">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const buildRow = (rowNum: number, cells: string[], ht = 20) =>
+    `<row r="${rowNum}" ht="${ht}" customHeight="1">${cells.join('')}</row>`;
+
+  const sheetRows: string[] = [];
+
+  // Row 1: Title
+  const r1Cells = [
+    strCell('A1', 1, 'HOSPITAL PRO – BÁO CÁO TỔNG HỢP SỐ LIỆU CHỤP X-QUANG'),
+  ];
+  for (let c = 2; c <= colCount; c++) r1Cells.push(strCell(`${excelColName(c)}1`, 1, ''));
+  sheetRows.push(buildRow(1, r1Cells, 26));
+
+  // Row 2: Subtitle
+  const subText = `Kỳ báo cáo: ${formatDateDisplayVN(fromDateKey)} – ${formatDateDisplayVN(toDateKey)} · Phạm vi: ${filterLabel} · Tổng đã chụp: ${totals.totalChecked}/${totals.totalCapacity} ca (${totals.utilizationPct}%) · Xuất lúc: ${exportedAt}`;
+  const r2Cells = [strCell('A2', 2, subText)];
+  for (let c = 2; c <= colCount; c++) r2Cells.push(strCell(`${excelColName(c)}2`, 2, ''));
+  sheetRows.push(buildRow(2, r2Cells, 20));
+
+  // Row 3: Spacer
+  sheetRows.push(`<row r="3" ht="10" customHeight="1"/>`);
+
+  // Row 4: Table Header
+  const headers = [
+    'STT',
+    'Ngày',
+    'Thứ',
+    ...machines.map((m) => m.name),
+    'Ca Sáng',
+    'Ca Chiều',
+    'Tổng ngày',
+    'Công suất',
+    'Tỷ lệ (%)',
+    'Cập nhật cuối',
+  ];
+  sheetRows.push(
+    buildRow(
+      4,
+      headers.map((h, idx) => strCell(`${excelColName(idx + 1)}4`, 3, h)),
+      22
+    )
+  );
+
+  // Data rows
+  rows.forEach((r, idx) => {
+    const excelRow = idx + 5;
+    const st = idx % 2 === 1 ? 5 : 4;
+    const cells: string[] = [
+      numCell(`${excelColName(1)}${excelRow}`, st, idx + 1),
+      strCell(`${excelColName(2)}${excelRow}`, st, formatDateDisplayVN(r.dateKey)),
+      strCell(`${excelColName(3)}${excelRow}`, st, r.weekdayLabel),
+    ];
+    let col = 4;
+    for (const m of machines) {
+      cells.push(numCell(`${excelColName(col++)}${excelRow}`, st, r.machineCounts[m.key] ?? 0));
+    }
+    cells.push(numCell(`${excelColName(col++)}${excelRow}`, st, r.morningCount));
+    cells.push(numCell(`${excelColName(col++)}${excelRow}`, st, r.afternoonCount));
+    cells.push(numCell(`${excelColName(col++)}${excelRow}`, st, r.totalChecked));
+    cells.push(numCell(`${excelColName(col++)}${excelRow}`, st, r.totalCapacity));
+    cells.push(strCell(`${excelColName(col++)}${excelRow}`, st, `${r.utilizationPct}%`));
+    cells.push(strCell(`${excelColName(col++)}${excelRow}`, st, r.lastUpdatedLabel));
+    sheetRows.push(buildRow(excelRow, cells, 19));
+  });
+
+  // Totals row
+  const totExcelRow = rows.length + 5;
+  const totCells: string[] = [
+    strCell(`${excelColName(1)}${totExcelRow}`, 6, ''),
+    strCell(`${excelColName(2)}${totExcelRow}`, 6, 'TỔNG CỘNG'),
+    strCell(`${excelColName(3)}${totExcelRow}`, 6, `${rows.length} ngày`),
+  ];
+  let totCol = 4;
+  for (const m of machines) {
+    totCells.push(
+      numCell(`${excelColName(totCol++)}${totExcelRow}`, 6, totals.machineCounts[m.key] ?? 0)
+    );
+  }
+  totCells.push(numCell(`${excelColName(totCol++)}${totExcelRow}`, 6, totals.morningCount));
+  totCells.push(numCell(`${excelColName(totCol++)}${totExcelRow}`, 6, totals.afternoonCount));
+  totCells.push(numCell(`${excelColName(totCol++)}${totExcelRow}`, 6, totals.totalChecked));
+  totCells.push(numCell(`${excelColName(totCol++)}${totExcelRow}`, 6, totals.totalCapacity));
+  totCells.push(strCell(`${excelColName(totCol++)}${totExcelRow}`, 6, `${totals.utilizationPct}%`));
+  totCells.push(strCell(`${excelColName(totCol++)}${totExcelRow}`, 6, '—'));
+  sheetRows.push(buildRow(totExcelRow, totCells, 22));
+
+  const colsXml: string[] = [
+    `<col min="1" max="1" width="7" customWidth="1"/>`,
+    `<col min="2" max="2" width="14" customWidth="1"/>`,
+    `<col min="3" max="3" width="13" customWidth="1"/>`,
+  ];
+  for (let c = 4; c <= colCount; c++) {
+    const w = c === colCount ? 18 : 13;
+    colsXml.push(`<col min="${c}" max="${c}" width="${w}" customWidth="1"/>`);
+  }
+
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews>
+    <sheetView workbookViewId="0">
+      <pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/>
+    </sheetView>
+  </sheetViews>
+  <cols>
+    ${colsXml.join('\n    ')}
+  </cols>
+  <sheetData>
+    ${sheetRows.join('\n    ')}
+  </sheetData>
+  <mergeCells count="2">
+    <mergeCell ref="A1:${lastCol}1"/>
+    <mergeCell ref="A2:${lastCol}2"/>
+  </mergeCells>
+</worksheet>`;
+
+  const bytes = buildStoreZip([
+    { name: '[Content_Types].xml', data: enc.encode(contentTypesXml) },
+    { name: '_rels/.rels', data: enc.encode(rootRelsXml) },
+    { name: 'xl/workbook.xml', data: enc.encode(workbookXml) },
+    { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(workbookRelsXml) },
+    { name: 'xl/styles.xml', data: enc.encode(stylesXml) },
+    { name: 'xl/worksheets/sheet1.xml', data: enc.encode(sheetXml) },
+  ]);
+
+  const blob = new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const fileName = `Dashboard-X-quang-${fromDateKey}-den-${toDateKey}.xlsx`;
+
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+  return { fileName, rowCount: rows.length };
+}

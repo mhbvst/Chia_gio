@@ -6,7 +6,13 @@ import {
   sanitizeScheduleSettings,
   ScheduleSettings,
 } from '../utils/scheduleGenerator';
-import type { AuthStatusResponse, MachineStatePayload, StatesResponse } from './scheduleApi';
+import type {
+  AuthStatusResponse,
+  DashboardDayEntry,
+  DashboardRangeResponse,
+  MachineStatePayload,
+  StatesResponse,
+} from './scheduleApi';
 
 const TZ = 'Asia/Ho_Chi_Minh';
 const SLOT_KEY_RE = /^(m|a):([1-9]\d{0,2})$/;
@@ -286,6 +292,50 @@ export const localStoreAdapter = {
       machines,
       settings,
       settingsUpdatedAt: updatedAt,
+    };
+  },
+
+  async fetchDashboardRange(
+    fromDateKey?: string,
+    toDateKey?: string
+  ): Promise<DashboardRangeResponse> {
+    const today = getTodayKeyVN();
+    const toDk = normDateKey(toDateKey) || today;
+    const toDateObj = new Date(`${toDk}T00:00:00.000Z`);
+    const fromDk =
+      normDateKey(fromDateKey) ||
+      new Date(toDateObj.getTime() - 6 * 86_400_000).toISOString().slice(0, 10);
+    if (fromDk > toDk) {
+      throw makeError('Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc.', 400);
+    }
+    const fromDateObj = new Date(`${fromDk}T00:00:00.000Z`);
+    const spanDays = Math.round((toDateObj.getTime() - fromDateObj.getTime()) / 86_400_000) + 1;
+    if (spanDays > 90) {
+      throw makeError('Khoảng thời gian thống kê tối đa 90 ngày.', 400);
+    }
+
+    const { settings } = readSettingsRecord();
+    const days: DashboardDayEntry[] = [];
+    for (let i = 0; i < spanDays; i++) {
+      const curDk = new Date(fromDateObj.getTime() + i * 86_400_000).toISOString().slice(0, 10);
+      const machines: DashboardDayEntry['machines'] = {};
+      for (const meta of settings.machines) {
+        const rec = readDayRecord(meta.key, curDk);
+        machines[meta.key] = {
+          state: rec.slots,
+          count: Object.values(rec.slots).filter(Boolean).length,
+          updatedAt: rec.updatedAt,
+        };
+      }
+      days.push({ dateKey: curDk, machines });
+    }
+    return {
+      ok: true,
+      from: fromDk,
+      to: toDk,
+      today,
+      days,
+      settings,
     };
   },
 
