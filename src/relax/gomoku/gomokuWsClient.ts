@@ -90,6 +90,14 @@ class GomokuWsClient {
     };
   }
 
+  private sameStringArray(a: string[], b: string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   private emit() {
     for (const fn of this.listeners) {
       fn(this.snapshot);
@@ -330,7 +338,7 @@ class GomokuWsClient {
     this.reconnectAttempt += 1;
     const delayMs =
       explicitDelayMs ??
-      Math.min(6000, 750 * Math.pow(1.5, Math.min(this.reconnectAttempt, 5)));
+      Math.min(5000, 350 * Math.pow(1.5, Math.min(this.reconnectAttempt, 6)));
     this.updateSnapshot({ connectionStatus: 'reconnecting' });
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -365,12 +373,18 @@ class GomokuWsClient {
       case 'pong': {
         const patch: Partial<GomokuClientSnapshot> = {};
         if (typeof msg.serverNow === 'number') {
-          patch.serverOffsetMs = msg.serverNow - Date.now();
+          const nextOffset = msg.serverNow - Date.now();
+          if (Math.abs(nextOffset - this.snapshot.serverOffsetMs) > 1500) {
+            patch.serverOffsetMs = nextOffset;
+          }
         }
         if (Array.isArray(msg.onlineMachines)) {
-          patch.onlineMachines = msg.onlineMachines.filter(
+          const nextMachines = msg.onlineMachines.filter(
             (m): m is string => typeof m === 'string'
           );
+          if (!this.sameStringArray(this.snapshot.onlineMachines, nextMachines)) {
+            patch.onlineMachines = nextMachines;
+          }
         }
         if (Object.keys(patch).length > 0) {
           this.updateSnapshot(patch);
@@ -380,11 +394,12 @@ class GomokuWsClient {
 
       case 'presence:machines': {
         if (Array.isArray(msg.onlineMachines)) {
-          this.updateSnapshot({
-            onlineMachines: msg.onlineMachines.filter(
-              (m): m is string => typeof m === 'string'
-            ),
-          });
+          const nextMachines = msg.onlineMachines.filter(
+            (m): m is string => typeof m === 'string'
+          );
+          if (!this.sameStringArray(this.snapshot.onlineMachines, nextMachines)) {
+            this.updateSnapshot({ onlineMachines: nextMachines });
+          }
         }
         break;
       }
@@ -421,6 +436,17 @@ class GomokuWsClient {
       case 'room:state': {
         const room = msg.room as GomokuOnlineRoomState | undefined;
         if (!room) return;
+        const cur = this.snapshot.room;
+        if (
+          cur &&
+          cur.roomId === room.roomId &&
+          (room.version < cur.version ||
+            (room.version === cur.version &&
+              room.updatedAt === cur.updatedAt &&
+              room.status === cur.status))
+        ) {
+          return;
+        }
         this.updateSnapshot({
           room,
           serverOffsetMs: room.serverNow - Date.now(),

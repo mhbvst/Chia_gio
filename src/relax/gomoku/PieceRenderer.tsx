@@ -11,9 +11,10 @@ interface PieceRendererProps {
   glowEnabled?: boolean;
   animated?: boolean;
   isGhost?: boolean;
+  sharedStoneGradients?: boolean;
 }
 
-export const PieceRenderer: React.FC<PieceRendererProps> = ({
+const PieceRendererComponent: React.FC<PieceRendererProps> = ({
   mark,
   theme,
   pieceStyle,
@@ -22,6 +23,7 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
   glowEnabled = true,
   animated = false,
   isGhost = false,
+  sharedStoneGradients = false,
 }) => {
   // Resolve color & stroke geometry based on active theme + selected pieceStyle
   let xPrimary = theme.xColor;
@@ -41,24 +43,26 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
     xPrimary = '#38BDF8';
     oPrimary = '#E879F9';
     oRim = '#A21CAF';
-    xGlow = '0 0 10px rgba(56, 189, 248, 0.7)';
-    oGlow = '0 0 10px rgba(232, 121, 249, 0.7)';
+    xGlow = '0 0 8px rgba(56, 189, 248, 0.65)';
+    oGlow = '0 0 8px rgba(232, 121, 249, 0.65)';
   } else if (pieceStyle === 'minimal') {
     strokeW = 3.8;
   } else if (pieceStyle === 'classic-xo') {
     strokeW = 5.4;
   }
 
-  const filterShadow =
-    !isGhost && glowEnabled
-      ? mark === 'X'
-        ? xGlow
-          ? `drop-shadow(${xGlow})`
-          : `drop-shadow(${theme.stoneShadow})`
-        : oGlow
-        ? `drop-shadow(${oGlow})`
+  // Apply GPU drop-shadow filter only where visually impactful (last/win/neon) to avoid 300+ filter passes per frame
+  const shouldApplyCssFilter =
+    !isGhost && glowEnabled && (isLast || isWin || pieceStyle === 'glow');
+  const filterShadow = shouldApplyCssFilter
+    ? mark === 'X'
+      ? xGlow
+        ? `drop-shadow(${xGlow})`
         : `drop-shadow(${theme.stoneShadow})`
-      : undefined;
+      : oGlow
+      ? `drop-shadow(${oGlow})`
+      : `drop-shadow(${theme.stoneShadow})`
+    : undefined;
 
   const animClass = isGhost
     ? ''
@@ -75,21 +79,27 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
       <svg
         viewBox="0 0 40 40"
         className={`w-full h-full ${animClass}`}
-        style={{ filter: filterShadow }}
+        style={filterShadow ? { filter: filterShadow } : undefined}
         aria-hidden="true"
       >
-        <defs>
-          <radialGradient id="gomoku-stone-black" cx="35%" cy="32%" r="68%">
-            <stop offset="0%" stopColor="#52525B" />
-            <stop offset="45%" stopColor="#18181B" />
-            <stop offset="100%" stopColor="#09090B" />
-          </radialGradient>
-          <radialGradient id="gomoku-stone-white" cx="35%" cy="30%" r="70%">
-            <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="68%" stopColor="#F1F5F9" />
-            <stop offset="100%" stopColor="#CBD5E1" />
-          </radialGradient>
-        </defs>
+        {!sharedStoneGradients && (
+          <defs>
+            <radialGradient id="gomoku-stone-black" cx="35%" cy="32%" r="68%">
+              <stop offset="0%" stopColor="#52525B" />
+              <stop offset="45%" stopColor="#18181B" />
+              <stop offset="100%" stopColor="#09090B" />
+            </radialGradient>
+            <radialGradient id="gomoku-stone-white" cx="35%" cy="30%" r="70%">
+              <stop offset="0%" stopColor="#FFFFFF" />
+              <stop offset="68%" stopColor="#F1F5F9" />
+              <stop offset="100%" stopColor="#CBD5E1" />
+            </radialGradient>
+          </defs>
+        )}
+        {/* Lightweight vector under-shadow instead of expensive per-node CSS filter */}
+        {!isGhost && (
+          <circle cx="20.4" cy="21.4" r="14.5" fill="rgba(2, 6, 23, 0.28)" />
+        )}
         <circle
           cx="20"
           cy="20"
@@ -132,7 +142,6 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
     !theme.isDarkSurface &&
     (oPrimary.toUpperCase() === '#FFFFFF' || oPrimary.toUpperCase() === '#F8FAFC');
 
-  // Dark X on wood/paper/marble gets subtle highlight edge if winning
   const activeColor = isWin
     ? mark === 'X'
       ? theme.isDarkSurface
@@ -149,12 +158,11 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
     <svg
       viewBox="0 0 40 40"
       className={`w-full h-full ${animClass}`}
-      style={{ filter: filterShadow }}
+      style={filterShadow ? { filter: filterShadow } : undefined}
       aria-hidden="true"
     >
       {mark === 'X' ? (
         <>
-          {/* Subtle back-halo on dark/patterned boards for clean edge separation */}
           <path
             d="M10.2 10.2 L29.8 29.8 M29.8 10.2 L10.2 29.8"
             stroke={theme.isDarkSurface ? 'rgba(2, 6, 23, 0.55)' : 'rgba(255, 255, 255, 0.42)'}
@@ -220,3 +228,5 @@ export const PieceRenderer: React.FC<PieceRendererProps> = ({
     </svg>
   );
 };
+
+export const PieceRenderer = React.memo(PieceRendererComponent);

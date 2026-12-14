@@ -89,6 +89,7 @@ import type {
   XiangqiEndReason,
   XiangqiGameStatus,
   XiangqiHintResult,
+  XiangqiMachineOption,
   XiangqiMatchRecord,
   XiangqiMoveRecord,
   XiangqiPlayMode,
@@ -107,6 +108,10 @@ interface XiangqiGameProps {
   onSyncGlobalSound: (enabled: boolean) => void;
   onPauseStateChange?: (paused: boolean) => void;
   onExitToHub: () => void;
+  machines?: XiangqiMachineOption[];
+  currentMachineKey?: string | null;
+  currentMachineName?: string | null;
+  lockedMachineKey?: string | null;
   pendingJoinRoomId?: string | null;
   onConsumePendingJoinRoom?: () => void;
 }
@@ -183,12 +188,59 @@ function buildInitialOfflineState(params: {
   };
 }
 
+const XiangqiClockBadge = React.memo<{
+  baseMs: number | null;
+  isRunning: boolean;
+  turnStartedAt: number | null;
+  serverOffsetMs: number;
+  isTurn: boolean;
+}>(({ baseMs, isRunning, turnStartedAt, serverOffsetMs, isTurn }) => {
+  const computeRemaining = useCallback(() => {
+    if (baseMs === null) return null;
+    if (!isRunning || turnStartedAt === null) return baseMs;
+    const nowServer = Date.now() + serverOffsetMs;
+    const elapsed = Math.max(0, nowServer - turnStartedAt);
+    return Math.max(0, baseMs - elapsed);
+  }, [baseMs, isRunning, turnStartedAt, serverOffsetMs]);
+
+  const [displayMs, setDisplayMs] = useState<number | null>(() => computeRemaining());
+
+  useEffect(() => {
+    setDisplayMs(computeRemaining());
+    if (!isRunning || baseMs === null || turnStartedAt === null) return;
+    const id = window.setInterval(() => {
+      setDisplayMs(computeRemaining());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [computeRemaining, isRunning, baseMs, turnStartedAt]);
+
+  const isLow = displayMs !== null && displayMs <= 15000 && isTurn;
+  return (
+    <div
+      className={`font-mono text-sm sm:text-base font-black tabular-nums px-2.5 py-1 rounded-lg border ${
+        isLow
+          ? 'border-rose-500 bg-rose-500/20 text-rose-300 animate-pulse'
+          : isTurn
+          ? 'border-amber-400/60 bg-[#2C1810] text-amber-200'
+          : 'border-amber-900/50 bg-[#140C09] text-amber-100/70'
+      }`}
+    >
+      {formatClockMs(displayMs)}
+    </div>
+  );
+});
+XiangqiClockBadge.displayName = 'XiangqiClockBadge';
+
 export const XiangqiGame: React.FC<XiangqiGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
   onSyncGlobalSound,
   onPauseStateChange,
   onExitToHub,
+  machines = [],
+  currentMachineKey = null,
+  currentMachineName = null,
+  lockedMachineKey = null,
   pendingJoinRoomId = null,
   onConsumePendingJoinRoom,
 }) => {
@@ -275,7 +327,15 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'resign' | 'undo' | null>(null);
   const [lastEloDelta, setLastEloDelta] = useState<number | null>(null);
-  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+  const [optimisticOnlineMove, setOptimisticOnlineMove] = useState<{
+    roomId: string;
+    expectedVersion: number;
+    from: XiangqiCoord;
+    to: XiangqiCoord;
+    board: XiangqiBoardMatrix;
+    nextTurn: XiangqiColor;
+  } | null>(null);
+  const lastSelfOnlineMoveKeyRef = useRef<string | null>(null);
 
   const [showGuide, setShowGuide] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -321,22 +381,55 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     return unsub;
   }, []);
 
-  // Auto-join from ?xiangqiRoom=CODE invite link
+  // Sync locked workstation presence while Xiangqi view is active
+  useEffect(() => {
+    const activeLockedName = lockedMachineKey
+      ? machines.find((m) => m.key === lockedMachineKey)?.name || currentMachineName || null
+      : null;
+    xiangqiWsClient.setPresence({
+      playerName: settings.playerName,
+      elo: stats.elo,
+      lockedMachineKey: lockedMachineKey || null,
+      lockedMachineName: activeLockedName,
+    });
+  }, [settings.playerName, stats.elo, lockedMachineKey, machines, currentMachineName]);
+
+  // Auto-join from ?xiangqiRoom=CODE invite link or accepted workstation invite
   useEffect(() => {
     if (!pendingJoinRoomId) return;
     const code = pendingJoinRoomId.trim().toUpperCase();
+    const myMachine = machines.find((m) => m.key === (lockedMachineKey || currentMachineKey));
+    const activeLockedName = lockedMachineKey
+      ? machines.find((m) => m.key === lockedMachineKey)?.name || currentMachineName || null
+      : null;
     setLastPendingJoinCode(code);
     xiangqiWsClient.ensureConnected();
-    xiangqiWsClient.setPresence({ playerName: settings.playerName, elo: stats.elo });
+    xiangqiWsClient.setPresence({
+      playerName: settings.playerName,
+      elo: stats.elo,
+      lockedMachineKey: lockedMachineKey || null,
+      lockedMachineName: activeLockedName,
+    });
     xiangqiWsClient.joinRoom({
       roomId: code,
       playerName: settings.playerName,
       elo: stats.elo,
+      machineKey: myMachine?.key || currentMachineKey || null,
+      machineName: myMachine?.name || currentMachineName || null,
     });
     setScreen('ONLINE_LOBBY');
     setOnlineTab('join');
     onConsumePendingJoinRoom?.();
-  }, [pendingJoinRoomId, onConsumePendingJoinRoom, settings.playerName, stats.elo]);
+  }, [
+    pendingJoinRoomId,
+    onConsumePendingJoinRoom,
+    settings.playerName,
+    stats.elo,
+    machines,
+    lockedMachineKey,
+    currentMachineKey,
+    currentMachineName,
+  ]);
 
   // Switch screen automatically when an Online room starts playing, rematches (color swap), or closes
   const prevRoomStateRef = useRef<{
@@ -644,19 +737,47 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     });
   }, [wsSnap.room, wsSnap.yourColor, finalizeMatchRecord]);
 
-  // Play online move audio feedback
+  // Clear optimistic move cleanly on authoritative room updates or server errors
+  useEffect(() => {
+    setOptimisticOnlineMove((prev) => {
+      if (!prev) return null;
+      const room = wsSnap.room;
+      if (!room || room.roomId !== prev.roomId || room.version !== prev.expectedVersion) {
+        return null;
+      }
+      return prev;
+    });
+  }, [wsSnap.room?.roomId, wsSnap.room?.version]);
+
+  useEffect(() => {
+    if (wsSnap.lastError) {
+      setOptimisticOnlineMove(null);
+      lastSelfOnlineMoveKeyRef.current = null;
+    }
+  }, [wsSnap.lastError?.id]);
+
+  // Play online move audio feedback (avoid double sound on our own optimistic move)
   const prevOnlineMovesLenRef = useRef<number>(0);
   useEffect(() => {
     const room = wsSnap.room;
     if (!room) {
       prevOnlineMovesLenRef.current = 0;
+      lastSelfOnlineMoveKeyRef.current = null;
       return;
     }
     if (room.moves.length > prevOnlineMovesLenRef.current) {
       const last = room.moves[room.moves.length - 1];
-      if (last?.inCheckAfter) xiangqiSound.playCheck();
-      else if (last?.captured) xiangqiSound.playCapture();
-      else xiangqiSound.playMove();
+      const moveKey = last
+        ? `${last.from.row}:${last.from.col}-${last.to.row}:${last.to.col}:${room.moves.length}`
+        : null;
+      if (moveKey && lastSelfOnlineMoveKeyRef.current === moveKey) {
+        lastSelfOnlineMoveKeyRef.current = null;
+        if (last?.inCheckAfter) xiangqiSound.playCheck();
+      } else {
+        if (last?.inCheckAfter) xiangqiSound.playCheck();
+        else if (last?.captured) xiangqiSound.playCapture();
+        else xiangqiSound.playMove();
+      }
     }
     prevOnlineMovesLenRef.current = room.moves.length;
   }, [wsSnap.room]);
@@ -939,13 +1060,6 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     finalizeMatchRecord,
   ]);
 
-  // Online UI clock interpolation ticker (purely display; server decides timeouts)
-  useEffect(() => {
-    if (screen !== 'PLAYING' || wsSnap.room?.status !== 'PLAYING') return;
-    const id = window.setInterval(() => setNowTickMs(Date.now()), 250);
-    return () => window.clearInterval(id);
-  }, [screen, wsSnap.room?.status]);
-
   // Derived active match context (Online takes precedence if active)
   const onlineRoom =
     wsSnap.room &&
@@ -954,13 +1068,29 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
       : null;
   const isOnlineMatch = Boolean(onlineRoom);
 
+  const activeOptimisticMove = useMemo(() => {
+    if (
+      !onlineRoom ||
+      !optimisticOnlineMove ||
+      onlineRoom.status !== 'PLAYING' ||
+      optimisticOnlineMove.roomId !== onlineRoom.roomId ||
+      optimisticOnlineMove.expectedVersion !== onlineRoom.version
+    ) {
+      return null;
+    }
+    return optimisticOnlineMove;
+  }, [onlineRoom, optimisticOnlineMove]);
+
   const activeBoard: XiangqiBoardMatrix = useMemo(() => {
+    if (activeOptimisticMove) return activeOptimisticMove.board;
     if (onlineRoom) return onlineRoom.board;
     if (offlineGame) return offlineGame.board;
     return createInitialXiangqiBoard();
-  }, [onlineRoom, offlineGame]);
+  }, [activeOptimisticMove, onlineRoom, offlineGame]);
 
-  const activeTurn: XiangqiColor = onlineRoom
+  const activeTurn: XiangqiColor = activeOptimisticMove
+    ? activeOptimisticMove.nextTurn
+    : onlineRoom
     ? onlineRoom.currentTurn
     : offlineGame?.turn || 'red';
 
@@ -968,7 +1098,9 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     if (onlineRoom) {
       return (
         onlineRoom.status === 'PLAYING' &&
-        wsSnap.yourColor === onlineRoom.currentTurn
+        wsSnap.connectionStatus === 'connected' &&
+        wsSnap.yourColor === onlineRoom.currentTurn &&
+        activeOptimisticMove === null
       );
     }
     if (!offlineGame) return false;
@@ -977,7 +1109,14 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
       return offlineGame.turn === offlineGame.humanColor && !aiThinking;
     }
     return true;
-  }, [onlineRoom, wsSnap.yourColor, offlineGame, aiThinking]);
+  }, [
+    onlineRoom,
+    wsSnap.connectionStatus,
+    wsSnap.yourColor,
+    activeOptimisticMove,
+    offlineGame,
+    aiThinking,
+  ]);
 
   const legalTargets = useMemo(() => {
     if (!selectedCoord) return [];
@@ -1017,7 +1156,22 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
         );
         if (isTarget) {
           if (onlineRoom) {
-            xiangqiWsClient.placeMove(selectedCoord, coord);
+            const sent = xiangqiWsClient.placeMove(selectedCoord, coord);
+            if (sent) {
+              const nextBoard = cloneXiangqiBoard(activeBoard);
+              const captured = applyMoveMutate(nextBoard, selectedCoord, coord);
+              lastSelfOnlineMoveKeyRef.current = `${selectedCoord.row}:${selectedCoord.col}-${coord.row}:${coord.col}:${onlineRoom.moves.length + 1}`;
+              setOptimisticOnlineMove({
+                roomId: onlineRoom.roomId,
+                expectedVersion: onlineRoom.version,
+                from: selectedCoord,
+                to: coord,
+                board: nextBoard,
+                nextTurn: oppositeXiangqiColor(activeTurn),
+              });
+              if (captured) xiangqiSound.playCapture();
+              else xiangqiSound.playMove();
+            }
             setSelectedCoord(null);
             setHint(null);
           } else {
@@ -1260,31 +1414,17 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
     toggleOfflinePause,
   ]);
 
-  // Live online clocks calculation
-  const onlineClocks = useMemo(() => {
-    if (!onlineRoom) return { redMs: null, blackMs: null };
-    let redMs = onlineRoom.redTimeMs;
-    let blackMs = onlineRoom.blackTimeMs;
-    if (onlineRoom.status === 'PLAYING' && onlineRoom.turnStartedAt !== null) {
-      const serverNowEst = nowTickMs + wsSnap.serverOffsetMs;
-      const elapsed = Math.max(0, serverNowEst - onlineRoom.turnStartedAt);
-      if (onlineRoom.currentTurn === 'red' && redMs !== null) {
-        redMs = Math.max(0, redMs - elapsed);
-      } else if (onlineRoom.currentTurn === 'black' && blackMs !== null) {
-        blackMs = Math.max(0, blackMs - elapsed);
-      }
-    }
-    return { redMs, blackMs };
-  }, [onlineRoom, nowTickMs, wsSnap.serverOffsetMs]);
-
   const activeMoves = onlineRoom ? onlineRoom.moves : offlineGame?.moves || [];
-  const lastMove =
-    activeMoves.length > 0
-      ? {
-          from: activeMoves[activeMoves.length - 1].from,
-          to: activeMoves[activeMoves.length - 1].to,
-        }
-      : null;
+  const lastMove = useMemo(() => {
+    if (activeOptimisticMove) {
+      return { from: activeOptimisticMove.from, to: activeOptimisticMove.to };
+    }
+    if (activeMoves.length > 0) {
+      const m = activeMoves[activeMoves.length - 1];
+      return { from: m.from, to: m.to };
+    }
+    return null;
+  }, [activeOptimisticMove, activeMoves]);
 
   const activeInCheckColor = onlineRoom
     ? onlineRoom.inCheckColor
@@ -1310,8 +1450,8 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
   const blackName = onlineRoom
     ? onlineRoom.players.black?.name || 'Bên Đen'
     : offlineGame?.blackName || 'Bên Đen';
-  const redClockMs = onlineRoom ? onlineClocks.redMs : offlineGame?.redTimeMs ?? null;
-  const blackClockMs = onlineRoom ? onlineClocks.blackMs : offlineGame?.blackTimeMs ?? null;
+  const redClockMs = onlineRoom ? onlineRoom.redTimeMs : offlineGame?.redTimeMs ?? null;
+  const blackClockMs = onlineRoom ? onlineRoom.blackTimeMs : offlineGame?.blackTimeMs ?? null;
 
   const topColor: XiangqiColor = boardFlipped ? 'red' : 'black';
   const bottomColor: XiangqiColor = boardFlipped ? 'black' : 'red';
@@ -1355,6 +1495,12 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
                 <>
                   <span>·</span>
                   <span className="font-mono">{onlinePlayer.elo} ELO</span>
+                  {onlinePlayer.machineName && (
+                    <>
+                      <span>·</span>
+                      <span className="text-sky-300 font-bold">{onlinePlayer.machineName}</span>
+                    </>
+                  )}
                   <span
                     className={`inline-flex items-center gap-1 ${
                       onlinePlayer.connectionStatus === 'connected'
@@ -1385,15 +1531,18 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
               BỊ CHIẾU
             </span>
           )}
-          <div
-            className={`px-3 py-1.5 rounded-lg font-mono text-sm font-black tabular-nums border ${
-              isTurn
-                ? 'border-amber-400/60 bg-[#120A07] text-amber-300'
-                : 'border-amber-900/50 bg-[#140B08] text-amber-100/75'
-            } ${ms !== null && ms <= 15000 && isTurn ? 'text-rose-400 border-rose-500/60' : ''}`}
-          >
-            {formatClockMs(ms)}
-          </div>
+          <XiangqiClockBadge
+            baseMs={ms}
+            isRunning={Boolean(
+              onlineRoom &&
+                onlineRoom.status === 'PLAYING' &&
+                onlineRoom.currentTurn === side &&
+                onlineRoom.turnStartedAt !== null
+            )}
+            turnStartedAt={onlineRoom?.turnStartedAt ?? null}
+            serverOffsetMs={wsSnap.serverOffsetMs}
+            isTurn={isTurn}
+          />
         </div>
       </div>
     );
@@ -1900,6 +2049,10 @@ export const XiangqiGame: React.FC<XiangqiGameProps> = ({
           elo={stats.elo}
           initialTab={onlineTab}
           initialJoinCode={lastPendingJoinCode}
+          machines={machines}
+          currentMachineKey={currentMachineKey}
+          currentMachineName={currentMachineName}
+          lockedMachineKey={lockedMachineKey}
           onUpdateSettings={updateSettings}
           onBackToMenu={() => setScreen('MENU')}
         />

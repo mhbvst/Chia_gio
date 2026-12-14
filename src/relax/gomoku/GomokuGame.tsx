@@ -160,6 +160,44 @@ async function copyTextSafely(text: string): Promise<boolean> {
   }
 }
 
+const GomokuWaitTimer: React.FC<{ createdAt: number }> = React.memo(({ createdAt }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [createdAt]);
+  return <>{formatMMSS((now - createdAt) / 1000)}</>;
+});
+
+const GomokuTurnCountdown: React.FC<{
+  turnDeadlineAt: number;
+  serverOffsetMs: number;
+}> = React.memo(({ turnDeadlineAt, serverOffsetMs }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [turnDeadlineAt]);
+  const leftSec = Math.max(0, Math.ceil((turnDeadlineAt - (now + serverOffsetMs)) / 1000));
+  return (
+    <div className="pt-2 border-t border-white/10 flex items-center justify-between text-xs">
+      <span className="text-slate-300 flex items-center gap-1">
+        <Clock className="w-3.5 h-3.5 text-amber-300" />
+        <span>Thời gian lượt</span>
+      </span>
+      <span
+        className={`font-mono font-black tabular-nums ${
+          leftSec <= 10 ? 'text-rose-400' : 'text-amber-300'
+        }`}
+      >
+        {leftSec}s
+      </span>
+    </div>
+  );
+});
+
 export const GomokuGame: React.FC<GomokuGameProps> = ({
   globalSoundEnabled,
   isSectionActive = true,
@@ -224,7 +262,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
     gomokuWsClient.setPresence({
       playerName: settings.playerName,
       lockedMachineKey: lockedMachineKey || null,
-      lockedMachineName: activeMachine?.name || currentMachineName || null,
+      lockedMachineName: lockedMachineKey
+        ? activeMachine?.name || currentMachineName || null
+        : null,
     });
   }, [settings.playerName, lockedMachineKey, currentMachineKey, currentMachineName, machines]);
 
@@ -232,12 +272,37 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   const [wsSnap, setWsSnap] = useState<GomokuClientSnapshot>(() =>
     gomokuWsClient.getSnapshot()
   );
+  const [optimisticOnlineMove, setOptimisticOnlineMove] = useState<{
+    roomId: string;
+    expectedVersion: number;
+    row: number;
+    col: number;
+    mark: GomokuMark;
+  } | null>(null);
   useEffect(() => {
     gomokuWsClient.ensureConnected();
     return gomokuWsClient.subscribe((snap) => {
       setWsSnap(snap);
     });
   }, []);
+
+  // Reconcile / clear optimistic move cleanly on authoritative room updates or server errors
+  useEffect(() => {
+    setOptimisticOnlineMove((prev) => {
+      if (!prev) return null;
+      const room = wsSnap.room;
+      if (!room || room.roomId !== prev.roomId || room.version !== prev.expectedVersion) {
+        return null;
+      }
+      return prev;
+    });
+  }, [wsSnap.room?.roomId, wsSnap.room?.version]);
+
+  useEffect(() => {
+    if (wsSnap.lastError) {
+      setOptimisticOnlineMove(null);
+    }
+  }, [wsSnap.lastError?.id]);
 
   // Auto-open room if wsSnap enters a room, and fall back cleanly if room is cancelled/expired
   const lastTrackedOnlineMatchIdRef = useRef<string | null>(null);
@@ -612,13 +677,6 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-
-  // Live 1-second clock for timers in Waiting Room, Playing Offline, and Playing Online
-  const [nowTick, setNowTick] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 500);
-    return () => window.clearInterval(id);
-  }, []);
 
   // Offline turn countdown timer
   useEffect(() => {
@@ -1207,6 +1265,111 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
   // ===== Render Screens =====
   const onlineRoom = wsSnap.room;
   const yourMark = wsSnap.yourMark;
+
+  const activeOnlineOptimistic = useMemo(() => {
+    if (
+      !onlineRoom ||
+      !optimisticOnlineMove ||
+      optimisticOnlineMove.roomId !== onlineRoom.roomId ||
+      optimisticOnlineMove.expectedVersion !== onlineRoom.version ||
+      onlineRoom.status !== 'PLAYING' ||
+      onlineRoom.board[optimisticOnlineMove.row]?.[optimisticOnlineMove.col] !== null
+    ) {
+      return null;
+    }
+    return optimisticOnlineMove;
+  }, [onlineRoom, optimisticOnlineMove]);
+
+  const onlineDisplayBoard = useMemo(() => {
+    if (!onlineRoom) return [];
+    if (!activeOnlineOptimistic) return onlineRoom.board;
+    return onlineRoom.board.map((rowArr, rIdx) =>
+      rIdx === activeOnlineOptimistic.row
+        ? rowArr.map((cVal, cIdx) =>
+            cIdx === activeOnlineOptimistic.col ? activeOnlineOptimistic.mark : cVal
+          )
+        : rowArr
+    );
+  }, [onlineRoom, activeOnlineOptimistic]);
+
+  const onlineDisplayLastMove = useMemo<GomokuMove | null>(() => {
+    if (!onlineRoom) return null;
+    if (activeOnlineOptimistic) {
+      return {
+        row: activeOnlineOptimistic.row,
+        col: activeOnlineOptimistic.col,
+        mark: activeOnlineOptimistic.mark,
+        moveIndex: onlineRoom.movesCount + 1,
+        at: Date.now(),
+      };
+    }
+    return onlineRoom.lastMove;
+  }, [onlineRoom, activeOnlineOptimistic]);
+
+  const onlineDisplayTurn: GomokuMark = useMemo(() => {
+    if (activeOnlineOptimistic) return oppositeMark(activeOnlineOptimistic.mark);
+    return onlineRoom?.currentTurn || 'X';
+  }, [activeOnlineOptimistic, onlineRoom?.currentTurn]);
+
+  const handleOfflineCellClick = useCallback(
+    (r: number, c: number) => {
+      commitOfflineMove(r, c, currentTurn);
+    },
+    [commitOfflineMove, currentTurn]
+  );
+
+  const handleRestartOfflineBoard = useCallback(() => {
+    startOfflineMatch({
+      mode: offlineMode,
+      size: offlineSize,
+      theme: settings.boardTheme,
+      winRule: offlineWinRule,
+      turnLimit: offlineTurnLimit,
+      diff: aiDifficulty,
+      humanMark: playerAiMark,
+    });
+  }, [
+    startOfflineMatch,
+    offlineMode,
+    offlineSize,
+    settings.boardTheme,
+    offlineWinRule,
+    offlineTurnLimit,
+    aiDifficulty,
+    playerAiMark,
+  ]);
+
+  const handleResumeOnline = useCallback(() => {
+    setIsOnlinePaused(false);
+  }, []);
+
+  const handleOnlineCellClick = useCallback(
+    (r: number, c: number) => {
+      if (!onlineRoom || !yourMark || activeOnlineOptimistic) return;
+      const sent = gomokuWsClient.placeMove(r, c);
+      if (sent) {
+        setOptimisticOnlineMove({
+          roomId: onlineRoom.roomId,
+          expectedVersion: onlineRoom.version,
+          row: r,
+          col: c,
+          mark: yourMark,
+        });
+        soundManager.playSelect();
+      } else {
+        showBanner(
+          'error',
+          'Mất kết nối tạm thời, đang thử kết nối lại máy chủ...'
+        );
+      }
+    },
+    [onlineRoom, yourMark, activeOnlineOptimistic, showBanner]
+  );
+
+  const offlineLastMove = useMemo(
+    () => movesHistory[movesHistory.length - 1] || null,
+    [movesHistory]
+  );
 
   const targetMachineObj = machines.find((m) => m.key === targetInviteMachineKey) || null;
 
@@ -2144,7 +2307,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
               <div className="text-right font-mono">
                 <div className="text-[11px] text-slate-400">Thời gian chờ</div>
                 <div className="text-sm font-extrabold text-sky-300 tabular-nums">
-                  {formatMMSS((nowTick - onlineRoom.createdAt) / 1000)}
+                  <GomokuWaitTimer createdAt={onlineRoom.createdAt} />
                 </div>
               </div>
             </div>
@@ -2441,7 +2604,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                         !isOfflinePaused &&
                         (offlineMode === 'local' || currentTurn === playerAiMark)
                       }
-                      lastMove={movesHistory[movesHistory.length - 1] || null}
+                      lastMove={offlineLastMove}
                       winningLine={winningLine}
                       showLastMoveHighlight={settings.showLastMoveHighlight}
                       glowEffectsEnabled={settings.glowEffectsEnabled}
@@ -2449,19 +2612,9 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                       paused={isOfflinePaused && offlineWinner === null}
                       pauseDescription="Bộ đếm thời gian đã được dừng lại. Bạn có thể chuyển sang làm việc và nhấn Tiếp tục khi quay lại."
                       onResume={handleResumeOffline}
-                      onRestart={() =>
-                        startOfflineMatch({
-                          mode: offlineMode,
-                          size: offlineSize,
-                          theme: settings.boardTheme,
-                          winRule: offlineWinRule,
-                          turnLimit: offlineTurnLimit,
-                          diff: aiDifficulty,
-                          humanMark: playerAiMark,
-                        })
-                      }
+                      onRestart={handleRestartOfflineBoard}
                       onExitToHub={onExitToHub}
-                      onCellClick={(r, c) => commitOfflineMove(r, c, currentTurn)}
+                      onCellClick={handleOfflineCellClick}
                     />
 
                     {/* Winner Banner (when round finished) */}
@@ -2630,18 +2783,7 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
               const p = onlineRoom.players[mk];
               const isMe = yourMark === mk;
               const isTurn =
-                onlineRoom.status === 'PLAYING' && onlineRoom.currentTurn === mk;
-              const turnLeftSec =
-                isTurn && onlineRoom.turnDeadlineAt !== null
-                  ? Math.max(
-                      0,
-                      Math.ceil(
-                        (onlineRoom.turnDeadlineAt -
-                          (nowTick + wsSnap.serverOffsetMs)) /
-                          1000
-                      )
-                    )
-                  : null;
+                onlineRoom.status === 'PLAYING' && onlineDisplayTurn === mk;
               const score = onlineSessionScore[mk];
               const displayName = p?.name || 'Đang chờ';
 
@@ -2717,19 +2859,12 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                     </div>
                   </div>
 
-                  {turnLeftSec !== null && (
-                    <div
-                      className={`${
-                        compact ? 'mt-2 pt-1.5 border-t border-white/10' : 'pt-2 border-t border-white/10'
-                      } flex items-center justify-between text-xs`}
-                    >
-                      <span className="text-slate-300 flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-amber-300" />
-                        <span>Thời gian lượt</span>
-                      </span>
-                      <span className="font-mono font-black tabular-nums text-amber-300">
-                        {turnLeftSec}s
-                      </span>
+                  {isTurn && onlineRoom.turnDeadlineAt !== null && (
+                    <div className={compact ? 'mt-2' : ''}>
+                      <GomokuTurnCountdown
+                        turnDeadlineAt={onlineRoom.turnDeadlineAt}
+                        serverOffsetMs={wsSnap.serverOffsetMs}
+                      />
                     </div>
                   )}
                 </div>
@@ -2807,38 +2942,29 @@ export const GomokuGame: React.FC<GomokuGameProps> = ({
                   {/* Center Board + Bottom Controls */}
                   <div className="space-y-3.5 min-w-0">
                     <GomokuBoard
-                      board={onlineRoom.board}
+                      board={onlineDisplayBoard}
                       boardSize={onlineRoom.boardSize}
                       boardTheme={settings.boardTheme}
                       pieceStyle={settings.pieceStyle}
-                      currentTurn={onlineRoom.currentTurn}
+                      currentTurn={onlineDisplayTurn}
                       interactive={
                         onlineRoom.status === 'PLAYING' &&
                         !isOnlinePaused &&
                         wsSnap.connectionStatus === 'connected' &&
                         yourMark !== null &&
-                        onlineRoom.currentTurn === yourMark
+                        onlineDisplayTurn === yourMark &&
+                        activeOnlineOptimistic === null
                       }
-                      lastMove={onlineRoom.lastMove}
+                      lastMove={onlineDisplayLastMove}
                       winningLine={onlineRoom.winningLine}
                       showLastMoveHighlight={settings.showLastMoveHighlight}
                       glowEffectsEnabled={settings.glowEffectsEnabled}
                       animationsEnabled={settings.animationsEnabled}
                       paused={isOnlinePaused && onlineRoom.status === 'PLAYING'}
                       pauseDescription="Bàn cờ đang tạm ẩn trên máy bạn để quay lại làm việc. Kết nối phòng vẫn được giữ nguyên (đồng hồ lượt Online tiếp tục chạy trên máy chủ)."
-                      onResume={() => setIsOnlinePaused(false)}
+                      onResume={handleResumeOnline}
                       onExitToHub={onExitToHub}
-                      onCellClick={(r, c) => {
-                        const sent = gomokuWsClient.placeMove(r, c);
-                        if (sent) {
-                          soundManager.playSelect();
-                        } else {
-                          showBanner(
-                            'error',
-                            'Mất kết nối tạm thời, đang thử kết nối lại máy chủ...'
-                          );
-                        }
-                      }}
+                      onCellClick={handleOnlineCellClick}
                     />
 
                     {/* Match Result Box */}

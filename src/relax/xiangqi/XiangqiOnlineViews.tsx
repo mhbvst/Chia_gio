@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   Shield,
   Swords,
   Trophy,
@@ -19,13 +20,18 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { XiangqiTimeConfigPicker, formatClockMs } from './XiangqiModals';
+import {
+  XiangqiSendInviteConfirmModal,
+  XiangqiTimeConfigPicker,
+  formatClockMs,
+} from './XiangqiModals';
 import {
   loadLocalXiangqiTournaments,
   saveLocalXiangqiTournaments,
 } from './XiangqiStorage';
 import type {
   XiangqiColor,
+  XiangqiMachineOption,
   XiangqiRoomSummary,
   XiangqiRulePreset,
   XiangqiSettings,
@@ -44,12 +50,41 @@ import {
 
 export type XiangqiOnlineTab = 'create' | 'join' | 'quick';
 
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback for non-HTTPS LAN access
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 interface XiangqiOnlineLobbyViewProps {
   wsSnap: XiangqiClientSnapshot;
   settings: XiangqiSettings;
   elo: number;
   initialTab: XiangqiOnlineTab;
   initialJoinCode?: string | null;
+  machines?: XiangqiMachineOption[];
+  currentMachineKey?: string | null;
+  currentMachineName?: string | null;
+  lockedMachineKey?: string | null;
   onUpdateSettings: (next: XiangqiSettings) => void;
   onBackToMenu: () => void;
 }
@@ -60,6 +95,10 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   elo,
   initialTab,
   initialJoinCode,
+  machines = [],
+  currentMachineKey = null,
+  currentMachineName = null,
+  lockedMachineKey = null,
   onUpdateSettings,
   onBackToMenu,
 }) => {
@@ -80,8 +119,28 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   const [publicRooms, setPublicRooms] = useState<XiangqiRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [dismissedNoticeId, setDismissedNoticeId] = useState<number | null>(null);
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const [waitSec, setWaitSec] = useState(0);
+  const [targetInviteMachineKey, setTargetInviteMachineKey] = useState<string>('');
+  const [inviteConfirmOpen, setInviteConfirmOpen] = useState(false);
+  const hasInitializedInviteTargetRef = useRef<boolean>(false);
+
+  const myActiveMachine = useMemo(
+    () => machines.find((m) => m.key === (lockedMachineKey || currentMachineKey)) || null,
+    [machines, lockedMachineKey, currentMachineKey]
+  );
+
+  const otherMachines = useMemo(
+    () => machines.filter((m) => m.key !== (lockedMachineKey || currentMachineKey)),
+    [machines, lockedMachineKey, currentMachineKey]
+  );
+
+  const targetMachineObj = useMemo(
+    () => otherMachines.find((m) => m.key === targetInviteMachineKey) || null,
+    [otherMachines, targetInviteMachineKey]
+  );
 
   useEffect(() => {
     setTab(initialTab);
@@ -94,9 +153,32 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   }, [initialJoinCode]);
 
   useEffect(() => {
+    if (wsSnap.room) return;
+    if (!hasInitializedInviteTargetRef.current && otherMachines.length > 0) {
+      hasInitializedInviteTargetRef.current = true;
+      setTargetInviteMachineKey(otherMachines[0].key);
+      return;
+    }
+    if (
+      targetInviteMachineKey !== '' &&
+      !otherMachines.some((m) => m.key === targetInviteMachineKey)
+    ) {
+      setTargetInviteMachineKey(otherMachines[0]?.key || '');
+    }
+  }, [wsSnap.room, targetInviteMachineKey, otherMachines]);
+
+  useEffect(() => {
+    const activeLockedName = lockedMachineKey
+      ? machines.find((m) => m.key === lockedMachineKey)?.name || currentMachineName || null
+      : null;
     xiangqiWsClient.ensureConnected();
-    xiangqiWsClient.setPresence({ playerName: settings.playerName, elo });
-  }, [settings.playerName, elo]);
+    xiangqiWsClient.setPresence({
+      playerName: settings.playerName,
+      elo,
+      lockedMachineKey: lockedMachineKey || null,
+      lockedMachineName: activeLockedName,
+    });
+  }, [settings.playerName, elo, lockedMachineKey, machines, currentMachineName]);
 
   const loadRoomsList = async () => {
     setLoadingRooms(true);
@@ -127,25 +209,47 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
   }, [wsSnap.room?.status, wsSnap.searchingQuickMatch]);
 
   const handleCopy = async (kind: 'code' | 'link', text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextSafely(text);
+    if (ok) {
+      setLocalNotice(null);
       setCopiedType(kind);
       window.setTimeout(() => setCopiedType(null), 1800);
-    } catch {
-      // Ignore clipboard failures
+    } else {
+      setLocalNotice(
+        kind === 'code' ? `Mã phòng của bạn: ${text}` : `Link mời của bạn: ${text}`
+      );
     }
   };
 
-  const handleCreateRoom = () => {
+  const executeCreateRoom = (inviteKey: string | null, inviteName: string | null) => {
+    setInviteConfirmOpen(false);
     setLocalError(null);
-    xiangqiWsClient.createRoom({
+    setLocalNotice(null);
+    const ok = xiangqiWsClient.createRoom({
       playerName: settings.playerName,
       elo,
       preferredColor,
       isPublic,
       timeConfig,
       rulePreset,
+      fromMachineKey: myActiveMachine?.key || currentMachineKey || null,
+      fromMachineName: myActiveMachine?.name || currentMachineName || null,
+      targetMachineKey: inviteKey,
+      targetMachineName: inviteName,
     });
+    if (!ok) {
+      setLocalNotice(
+        'Đang kết nối lại máy chủ thời gian thực, vui lòng bấm tạo lại sau giây lát...'
+      );
+    }
+  };
+
+  const handleCreateRoomClick = () => {
+    if (targetInviteMachineKey && targetMachineObj) {
+      setInviteConfirmOpen(true);
+      return;
+    }
+    executeCreateRoom(null, null);
   };
 
   const handleInspectCode = async () => {
@@ -169,15 +273,19 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
 
   const handleJoinRoom = (roomId: string) => {
     setLocalError(null);
+    setLocalNotice(null);
     xiangqiWsClient.joinRoom({
       roomId: roomId.trim().toUpperCase(),
       playerName: settings.playerName,
       elo,
+      machineKey: myActiveMachine?.key || currentMachineKey || null,
+      machineName: myActiveMachine?.name || currentMachineName || null,
     });
   };
 
   const handleQuickMatch = () => {
     setLocalError(null);
+    setLocalNotice(null);
     xiangqiWsClient.joinQuickMatch({
       playerName: settings.playerName,
       elo,
@@ -185,6 +293,12 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
       rulePreset,
     });
   };
+
+  const activeServerNotice =
+    wsSnap.lastNotice && wsSnap.lastNotice.id !== dismissedNoticeId
+      ? wsSnap.lastNotice
+      : null;
+  const visibleNoticeText = localNotice || activeServerNotice?.message || null;
 
   const waitingRoom = wsSnap.room?.status === 'WAITING' ? wsSnap.room : null;
 
@@ -245,6 +359,24 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Notice Banner (Declined Invite / Room Closed / Clipboard Fallback) */}
+      {visibleNoticeText && (
+        <div className="rounded-xl border border-amber-400/50 bg-amber-950/50 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-bold text-amber-100">
+          <span>{visibleNoticeText}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLocalNotice(null);
+              if (activeServerNotice) setDismissedNoticeId(activeServerNotice.id);
+            }}
+            className="p-1 text-amber-300/80 hover:text-white cursor-pointer shrink-0"
+            aria-label="Đóng thông báo"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Waiting Room View */}
       {waitingRoom ? (
@@ -308,7 +440,7 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl border border-amber-900/50 bg-[#241510] p-3">
               <div className="text-amber-200/70">Chủ phòng</div>
               <div className="font-extrabold text-white mt-0.5">
@@ -330,6 +462,25 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
               <div className="text-amber-200/70">Hiển thị phòng</div>
               <div className="font-extrabold text-white mt-0.5">
                 {waitingRoom.isPublic ? 'Công khai + Mã mời' : 'Riêng tư (Chỉ qua mã/link)'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-amber-900/50 bg-[#241510] p-3">
+              <div className="text-amber-200/70">
+                {waitingRoom.targetMachineName ? 'Đã gửi thông báo tới' : 'Hình thức mời'}
+              </div>
+              <div
+                className={`font-extrabold mt-0.5 ${
+                  waitingRoom.targetMachineName ? 'text-emerald-300' : 'text-sky-300'
+                }`}
+              >
+                {waitingRoom.targetMachineName
+                  ? `Máy ${waitingRoom.targetMachineName}${
+                      waitingRoom.targetMachineKey &&
+                      !wsSnap.onlineMachines.includes(waitingRoom.targetMachineKey)
+                        ? ' (offline — gửi mã/link)'
+                        : ''
+                    }`
+                  : 'Tự chia sẻ mã / link mời'}
               </div>
             </div>
           </div>
@@ -494,13 +645,80 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
                 </div>
               </div>
 
+              {/* Target Workstation Direct Invitation */}
+              {otherMachines.length > 0 && (
+                <div className="rounded-xl border border-amber-900/50 bg-[#241510] p-4 space-y-2">
+                  <div className="text-xs font-extrabold text-amber-300 uppercase">
+                    Gửi lời mời trực tiếp đến máy phụ trách khác
+                  </div>
+                  <div className="space-y-1.5">
+                    {otherMachines.map((m) => {
+                      const isMachineOnline = wsSnap.onlineMachines.includes(m.key);
+                      return (
+                        <label
+                          key={m.key}
+                          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border cursor-pointer text-xs ${
+                            targetInviteMachineKey === m.key
+                              ? 'border-amber-400 bg-amber-400/15 text-amber-200'
+                              : 'border-amber-900/50 bg-[#160D09] text-amber-100/80'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-bold min-w-0">
+                            <input
+                              type="radio"
+                              name="xiangqiTargetInviteMachine"
+                              checked={targetInviteMachineKey === m.key}
+                              onChange={() => setTargetInviteMachineKey(m.key)}
+                              className="accent-amber-400"
+                            />
+                            <span className="truncate">Mời máy {m.name}</span>
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                isMachineOnline
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-[#2A1812] text-amber-200/70'
+                              }`}
+                            >
+                              {isMachineOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </span>
+                          <span className="text-[11px] text-amber-200/70 shrink-0">
+                            {m.supervisor}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    <label
+                      className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border cursor-pointer text-xs ${
+                        targetInviteMachineKey === ''
+                          ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                          : 'border-amber-900/50 bg-[#160D09] text-amber-100/80'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="xiangqiTargetInviteMachine"
+                        checked={targetInviteMachineKey === ''}
+                        onChange={() => setTargetInviteMachineKey('')}
+                        className="accent-sky-400"
+                      />
+                      <span className="font-bold">Chỉ tạo mã phòng / link mời (tự chia sẻ cho bạn bè)</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={handleCreateRoom}
+                onClick={handleCreateRoomClick}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-extrabold cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>Tạo phòng & Lấy mã mời</span>
+                <Send className="w-4 h-4" />
+                <span>
+                  {targetMachineObj
+                    ? `Tạo phòng & Mời ${targetMachineObj.name}`
+                    : 'Tạo phòng & Lấy mã mời'}
+                </span>
               </button>
             </div>
           )}
@@ -547,8 +765,11 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
                       <span className="font-extrabold text-white">
                         Phòng {inspectedRoom.room.roomId}
                       </span>{' '}
-                      · Chủ phòng: {inspectedRoom.room.hostName} (
-                      {inspectedRoom.room.hostColor === 'red' ? 'Cầm Đỏ' : 'Cầm Đen'}) ·{' '}
+                      · Chủ phòng: {inspectedRoom.room.hostName}
+                      {inspectedRoom.room.hostMachineName
+                        ? ` (${inspectedRoom.room.hostMachineName})`
+                        : ''}{' '}
+                      ({inspectedRoom.room.hostColor === 'red' ? 'Cầm Đỏ' : 'Cầm Đen'}) ·{' '}
                       {inspectedRoom.room.timeConfig.baseTimeSec
                         ? `${Math.round(inspectedRoom.room.timeConfig.baseTimeSec / 60)}p`
                         : 'Không giới hạn'}
@@ -598,7 +819,8 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-extrabold text-white truncate">
-                            {rm.hostName}{' '}
+                            {rm.hostName}
+                            {rm.hostMachineName ? ` (${rm.hostMachineName})` : ''}{' '}
                             <span className="font-mono text-amber-300">#{rm.roomId}</span>
                           </div>
                           <div className="text-[11px] text-amber-200/70">
@@ -644,6 +866,22 @@ export const XiangqiOnlineLobbyView: React.FC<XiangqiOnlineLobbyViewProps> = ({
           )}
         </div>
       )}
+
+      <XiangqiSendInviteConfirmModal
+        open={inviteConfirmOpen && Boolean(targetMachineObj)}
+        fromMachineName={myActiveMachine?.name || currentMachineName || 'Máy hiện tại'}
+        targetMachineName={targetMachineObj?.name || ''}
+        targetMachineOnline={
+          targetMachineObj ? wsSnap.onlineMachines.includes(targetMachineObj.key) : undefined
+        }
+        timeConfig={timeConfig}
+        rulePreset={rulePreset}
+        onCancel={() => setInviteConfirmOpen(false)}
+        onConfirm={() => {
+          if (!targetMachineObj) return;
+          executeCreateRoom(targetMachineObj.key, targetMachineObj.name);
+        }}
+      />
     </div>
   );
 };

@@ -206,12 +206,17 @@ export function createGomokuManager(app: Express): {
     sendJson(ws, { type: 'error', code, message });
   };
 
-  const broadcastRoomState = (room: InternalRoom, eventType = 'room:state') => {
+  const broadcastRoomState = (
+    room: InternalRoom,
+    eventType = 'room:state',
+    excludeWs?: WebSocket | Set<WebSocket>
+  ) => {
     const snapshot = toPublicRoomState(room);
     for (const c of clients) {
-      if (c.roomId === room.roomId && c.ws.readyState === WebSocket.OPEN) {
-        sendJson(c.ws, { type: eventType, room: snapshot });
-      }
+      if (c.roomId !== room.roomId || c.ws.readyState !== WebSocket.OPEN) continue;
+      if (excludeWs instanceof WebSocket && c.ws === excludeWs) continue;
+      if (excludeWs instanceof Set && excludeWs.has(c.ws)) continue;
+      sendJson(c.ws, { type: eventType, room: snapshot });
     }
   };
 
@@ -589,7 +594,7 @@ export function createGomokuManager(app: Express): {
               seatToken: existingSeat.seatToken,
               playerId: pid,
             });
-            broadcastRoomState(room);
+            broadcastRoomState(room, 'room:state', ws);
             return;
           }
 
@@ -650,7 +655,7 @@ export function createGomokuManager(app: Express): {
             seatToken,
             playerId: pid,
           });
-          broadcastRoomState(room);
+          broadcastRoomState(room, 'room:state', ws);
           break;
         }
 
@@ -678,7 +683,7 @@ export function createGomokuManager(app: Express): {
             seatToken: seat.seatToken,
             playerId: seat.playerId,
           });
-          broadcastRoomState(room);
+          broadcastRoomState(room, 'room:state', ws);
           break;
         }
 
@@ -887,9 +892,9 @@ export function createGomokuManager(app: Express): {
                 }
               }
             }
+          } else {
+            broadcastRoomState(room);
           }
-
-          broadcastRoomState(room);
           break;
         }
 

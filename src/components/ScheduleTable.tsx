@@ -521,7 +521,7 @@ export const ScheduleTable = forwardRef<ScheduleTableHandle, ScheduleTableProps>
       </div>
 
       {/* Table toolbar header */}
-      <div className="no-print relative z-30 rounded-t-xl flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 px-4 sm:px-5 py-3 border-b border-[#C7D6E8] dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div className="no-print relative z-[25] rounded-t-xl flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 px-4 sm:px-5 py-3 border-b border-[#C7D6E8] dark:border-slate-800 bg-white dark:bg-slate-900">
         {/* Left: Machine identity + single-line action controls */}
         <div className={`min-w-0 space-y-2 ${floatingClockOpen ? 'w-full' : ''}`}>
           <div className="min-w-0">
@@ -563,7 +563,7 @@ export const ScheduleTable = forwardRef<ScheduleTableHandle, ScheduleTableProps>
               <button
                 type="button"
                 onClick={onRequestQuickPick}
-                title="Chọn nhanh: ưu tiên khung giờ ngay trước giờ hiện tại nếu trống, tiếp theo là khung giờ hiện tại và tăng dần (Phím T)"
+                title="Chọn nhanh: ưu tiên ô đang hiển thị giờ hiện tại nếu trống, sau đó đến các khung giờ trống ngay sau giờ hiện tại (Phím T)"
                 className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-bold rounded-lg border border-[#86EFAC] dark:border-emerald-800 bg-[#ECFDF5] dark:bg-emerald-950/45 text-[#047857] dark:text-emerald-200 hover:bg-[#D1FAE5] dark:hover:bg-emerald-900/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <CheckSquare className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400 shrink-0" />

@@ -10,6 +10,7 @@ import type {
   XiangqiConnectionStatus,
   XiangqiCoord,
   XiangqiLeaderboardEntry,
+  XiangqiMachineInvite,
   XiangqiOnlineRoomState,
   XiangqiRoomSummary,
   XiangqiRulePreset,
@@ -26,6 +27,8 @@ export interface XiangqiClientSnapshot {
   playerId: string;
   searchingQuickMatch: boolean;
   tournaments: XiangqiTournament[];
+  incomingInvite: XiangqiMachineInvite | null;
+  onlineMachines: string[];
   serverOffsetMs: number;
   lastError: { id: number; message: string; code?: string } | null;
   lastNotice: { id: number; message: string } | null;
@@ -47,9 +50,16 @@ class XiangqiWsClient {
   private hasNetworkListeners = false;
   private msgSeq = 1;
   private pendingOutboundQueue: Record<string, unknown>[] = [];
-  private presence: { playerName: string; elo: number } = {
+  private presence: {
+    playerName: string;
+    elo: number;
+    lockedMachineKey: string | null;
+    lockedMachineName: string | null;
+  } = {
     playerName: 'Kỹ thuật viên',
     elo: 1200,
+    lockedMachineKey: null,
+    lockedMachineName: null,
   };
 
   private snapshot: XiangqiClientSnapshot = {
@@ -60,6 +70,8 @@ class XiangqiWsClient {
     playerId: getOrCreateXiangqiPlayerId(),
     searchingQuickMatch: false,
     tournaments: [],
+    incomingInvite: null,
+    onlineMachines: [],
     serverOffsetMs: 0,
     lastError: null,
     lastNotice: null,
@@ -86,6 +98,14 @@ class XiangqiWsClient {
     };
   }
 
+  private sameStringArray(a: string[], b: string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   private emit() {
     for (const fn of this.listeners) fn(this.snapshot);
   }
@@ -101,14 +121,26 @@ class XiangqiWsClient {
 
     window.addEventListener('online', () => {
       if (this.manuallyClosed) return;
-      if (this.listeners.size > 0 || this.snapshot.room || this.snapshot.searchingQuickMatch) {
+      if (
+        this.listeners.size > 0 ||
+        this.snapshot.room ||
+        this.snapshot.searchingQuickMatch ||
+        this.presence.lockedMachineKey
+      ) {
         this.forceReconnectNow();
       }
     });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible' || this.manuallyClosed) return;
-      if (this.listeners.size === 0 && !this.snapshot.room && !this.snapshot.searchingQuickMatch) return;
+      if (
+        this.listeners.size === 0 &&
+        !this.snapshot.room &&
+        !this.snapshot.searchingQuickMatch &&
+        !this.presence.lockedMachineKey
+      ) {
+        return;
+      }
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         this.forceReconnectNow();
       } else {
@@ -154,13 +186,29 @@ class XiangqiWsClient {
     this.openSocket();
   }
 
-  public setPresence(opts: { playerName?: string; elo?: number }) {
+  public setPresence(opts: {
+    playerName?: string;
+    elo?: number;
+    lockedMachineKey?: string | null;
+    lockedMachineName?: string | null;
+  }) {
     const next = {
       playerName: opts.playerName?.trim() || this.presence.playerName,
       elo: typeof opts.elo === 'number' ? opts.elo : this.presence.elo,
+      lockedMachineKey:
+        opts.lockedMachineKey !== undefined
+          ? opts.lockedMachineKey
+          : this.presence.lockedMachineKey,
+      lockedMachineName:
+        opts.lockedMachineName !== undefined
+          ? opts.lockedMachineName
+          : this.presence.lockedMachineName,
     };
     const changed =
-      next.playerName !== this.presence.playerName || next.elo !== this.presence.elo;
+      next.playerName !== this.presence.playerName ||
+      next.elo !== this.presence.elo ||
+      next.lockedMachineKey !== this.presence.lockedMachineKey ||
+      next.lockedMachineName !== this.presence.lockedMachineName;
     this.presence = next;
     this.ensureConnected();
     if (changed && this.ws?.readyState === WebSocket.OPEN) {
@@ -169,6 +217,8 @@ class XiangqiWsClient {
         playerId: this.snapshot.playerId,
         playerName: this.presence.playerName,
         elo: this.presence.elo,
+        lockedMachineKey: this.presence.lockedMachineKey,
+        lockedMachineName: this.presence.lockedMachineName,
       });
     }
   }
@@ -240,6 +290,8 @@ class XiangqiWsClient {
           playerId: this.snapshot.playerId,
           playerName: this.presence.playerName,
           elo: this.presence.elo,
+          lockedMachineKey: this.presence.lockedMachineKey,
+          lockedMachineName: this.presence.lockedMachineName,
         });
 
         const hasQueuedJoin = this.pendingOutboundQueue.some(
@@ -306,7 +358,7 @@ class XiangqiWsClient {
     this.reconnectAttempt += 1;
     const delayMs =
       explicitDelayMs ??
-      Math.min(6000, 750 * Math.pow(1.5, Math.min(this.reconnectAttempt, 5)));
+      Math.min(5000, 350 * Math.pow(1.5, Math.min(this.reconnectAttempt, 6)));
     this.updateSnapshot({ connectionStatus: 'reconnecting' });
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -343,8 +395,35 @@ class XiangqiWsClient {
     switch (msg.type) {
       case 'ws:connected':
       case 'pong': {
+        const patch: Partial<XiangqiClientSnapshot> = {};
         if (typeof msg.serverNow === 'number') {
-          this.updateSnapshot({ serverOffsetMs: msg.serverNow - Date.now() });
+          const nextOffset = msg.serverNow - Date.now();
+          if (Math.abs(nextOffset - this.snapshot.serverOffsetMs) > 1500) {
+            patch.serverOffsetMs = nextOffset;
+          }
+        }
+        if (Array.isArray(msg.onlineMachines)) {
+          const nextMachines = msg.onlineMachines.filter(
+            (m): m is string => typeof m === 'string'
+          );
+          if (!this.sameStringArray(this.snapshot.onlineMachines, nextMachines)) {
+            patch.onlineMachines = nextMachines;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          this.updateSnapshot(patch);
+        }
+        break;
+      }
+
+      case 'presence:machines': {
+        if (Array.isArray(msg.onlineMachines)) {
+          const nextMachines = msg.onlineMachines.filter(
+            (m): m is string => typeof m === 'string'
+          );
+          if (!this.sameStringArray(this.snapshot.onlineMachines, nextMachines)) {
+            this.updateSnapshot({ onlineMachines: nextMachines });
+          }
         }
         break;
       }
@@ -371,6 +450,7 @@ class XiangqiWsClient {
             seatToken,
             playerId,
             searchingQuickMatch: false,
+            incomingInvite: null,
             serverOffsetMs: room.serverNow - Date.now(),
           });
         }
@@ -380,6 +460,17 @@ class XiangqiWsClient {
       case 'room:state': {
         const room = msg.room as XiangqiOnlineRoomState | undefined;
         if (!room) return;
+        const cur = this.snapshot.room;
+        if (
+          cur &&
+          cur.roomId === room.roomId &&
+          (room.version < cur.version ||
+            (room.version === cur.version &&
+              room.updatedAt === cur.updatedAt &&
+              room.status === cur.status))
+        ) {
+          return;
+        }
         this.updateSnapshot({
           room,
           serverOffsetMs: room.serverNow - Date.now(),
@@ -397,6 +488,40 @@ class XiangqiWsClient {
           lastNotice: {
             id: this.msgSeq++,
             message: 'Phòng chơi đã được chủ phòng đóng hoặc hết thời gian chờ.',
+          },
+        });
+        break;
+      }
+
+      case 'invite:incoming': {
+        const invite = msg.invite as XiangqiMachineInvite | undefined;
+        if (invite && invite.roomId) {
+          this.updateSnapshot({ incomingInvite: invite });
+        }
+        break;
+      }
+
+      case 'invite:cancelled': {
+        const cancelledRoomId =
+          typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        if (
+          this.snapshot.incomingInvite &&
+          (!cancelledRoomId || this.snapshot.incomingInvite.roomId === cancelledRoomId)
+        ) {
+          this.updateSnapshot({ incomingInvite: null });
+        }
+        break;
+      }
+
+      case 'invite:declined': {
+        const machineName =
+          typeof msg.targetMachineName === 'string'
+            ? msg.targetMachineName
+            : 'máy trạm được mời';
+        this.updateSnapshot({
+          lastNotice: {
+            id: this.msgSeq++,
+            message: `Người phụ trách ${machineName} đã từ chối lời mời tham gia phòng.`,
           },
         });
         break;
@@ -446,6 +571,10 @@ class XiangqiWsClient {
     isPublic: boolean;
     timeConfig: XiangqiTimeConfig;
     rulePreset: XiangqiRulePreset;
+    fromMachineKey?: string | null;
+    fromMachineName?: string | null;
+    targetMachineKey?: string | null;
+    targetMachineName?: string | null;
   }): boolean {
     this.ensureConnected();
     return this.send(
@@ -462,6 +591,8 @@ class XiangqiWsClient {
     roomId: string;
     playerName: string;
     elo: number;
+    machineKey?: string | null;
+    machineName?: string | null;
   }): boolean {
     this.ensureConnected();
     return this.send(
@@ -601,6 +732,18 @@ class XiangqiWsClient {
     }
     clearXiangqiOnlineSession();
     this.updateSnapshot({ room: null, yourColor: null, seatToken: null });
+  }
+
+  public declineIncomingInvite(inviteId?: string) {
+    const id = inviteId || this.snapshot.incomingInvite?.inviteId;
+    if (id) {
+      this.send({ type: 'invite:decline', inviteId: id });
+    }
+    this.updateSnapshot({ incomingInvite: null });
+  }
+
+  public clearIncomingInvite() {
+    this.updateSnapshot({ incomingInvite: null });
   }
 
   public clearActiveRoomLocally(): void {

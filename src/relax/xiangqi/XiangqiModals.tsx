@@ -14,10 +14,12 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Send,
   Settings,
   SkipBack,
   SkipForward,
   Trophy,
+  Users,
   X,
 } from 'lucide-react';
 import { XiangqiBoard } from './XiangqiBoard';
@@ -37,6 +39,7 @@ import {
 import { XIANGQI_BOARD_THEMES, XIANGQI_PIECE_STYLES } from './XiangqiThemes';
 import type {
   XiangqiLeaderboardEntry,
+  XiangqiMachineInvite,
   XiangqiMatchRecord,
   XiangqiRulePreset,
   XiangqiSettings,
@@ -848,6 +851,208 @@ export const XiangqiHistoryReplayModal: React.FC<{
             )}
           </div>
         )}
+      </div>
+    </div>
+  );
+};
+
+function formatTimeConfigSummary(cfg: XiangqiTimeConfig): string {
+  if (!cfg.baseTimeSec) return 'Không giới hạn';
+  const mins = Math.round(cfg.baseTimeSec / 60);
+  if (cfg.incrementMode !== 'none' && cfg.incrementSec > 0) {
+    return `${mins} phút +${cfg.incrementSec}s/nước`;
+  }
+  return `${mins} phút`;
+}
+
+/* ===== Machine Invite Send Confirmation Modal ===== */
+export const XiangqiSendInviteConfirmModal: React.FC<{
+  open: boolean;
+  fromMachineName: string;
+  targetMachineName: string;
+  targetMachineOnline?: boolean;
+  timeConfig: XiangqiTimeConfig;
+  rulePreset: XiangqiRulePreset;
+  onCancel: () => void;
+  onConfirm: () => void;
+}> = ({
+  open,
+  fromMachineName,
+  targetMachineName,
+  targetMachineOnline,
+  timeConfig,
+  rulePreset,
+  onCancel,
+  onConfirm,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#1A100C] text-amber-50 shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-amber-900/60 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <Send className="w-5 h-5 text-amber-400" />
+            <h3 className="text-base font-extrabold font-display text-white">
+              Xác nhận gửi lời mời thi đấu
+            </h3>
+          </div>
+          {typeof targetMachineOnline === 'boolean' && (
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                targetMachineOnline
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-[#281711] text-amber-200/80 border border-amber-800/60'
+              }`}
+            >
+              {targetMachineOnline ? 'Đang online' : 'Chưa trực tuyến'}
+            </span>
+          )}
+        </div>
+
+        <div className="p-5 space-y-3 text-sm text-amber-100/90 leading-relaxed">
+          <p>
+            Bạn đang phụ trách <strong className="text-sky-300">{fromMachineName}</strong>. Hệ thống
+            sẽ tạo phòng và gửi thông báo mời thi đấu Cờ Tướng trực tiếp đến máy tính đang mở ứng
+            dụng và khóa cố định với máy{' '}
+            <strong className="text-amber-300">{targetMachineName}</strong>.
+          </p>
+          {targetMachineOnline === false && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/35 p-3 text-xs text-amber-200 leading-relaxed">
+              Máy <strong>{targetMachineName}</strong> hiện chưa trực tuyến trong ứng dụng. Bạn vẫn
+              có thể tạo phòng ngay, sau đó gửi <strong>mã phòng</strong> hoặc{' '}
+              <strong>link mời</strong> qua Zalo/Tin nhắn để bạn bè tham gia từ bất kỳ mạng Internet
+              nào.
+            </div>
+          )}
+          <div className="rounded-xl border border-amber-900/60 bg-[#241510] p-3 text-xs text-amber-100 flex items-center justify-between gap-2">
+            <span>
+              Đồng hồ:{' '}
+              <strong className="font-mono text-white">{formatTimeConfigSummary(timeConfig)}</strong>
+            </span>
+            <span>
+              Luật:{' '}
+              <strong className="text-amber-300">
+                {rulePreset === 'casual' ? 'Giao hữu' : 'Chuẩn Quốc tế'}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-amber-900/60 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 text-xs font-bold rounded-xl border border-amber-800/70 bg-[#2A1812] hover:bg-[#3A221A] text-amber-100 cursor-pointer"
+          >
+            Quay lại
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Xác nhận gửi lời mời &amp; Tạo phòng</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ===== Global Incoming Machine Invite Modal (Shown anywhere in Hospital Pro) ===== */
+export const XiangqiIncomingInviteModal: React.FC<{
+  invite: XiangqiMachineInvite | null;
+  onAccept: (invite: XiangqiMachineInvite) => void;
+  onDecline: (invite: XiangqiMachineInvite) => void;
+}> = ({ invite, onAccept, onDecline }) => {
+  if (!invite) return null;
+
+  return (
+    <div className="no-print fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="xiangqi-incoming-invite-title"
+        className="w-full max-w-md rounded-2xl border border-amber-400/50 bg-[#1A100C] text-amber-50 shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-amber-900/60 bg-gradient-to-r from-[#2E1710] to-[#1A100C] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-red-700 border border-amber-300 text-amber-50 font-serif font-black text-lg flex items-center justify-center shrink-0">
+              帥
+            </div>
+            <div>
+              <h3
+                id="xiangqi-incoming-invite-title"
+                className="text-base font-extrabold font-display text-white"
+              >
+                Lời mời chơi Cờ Tướng Online
+              </h3>
+              <p className="text-xs text-amber-300">
+                Gửi tới máy trạm {invite.targetMachineName}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-3 text-sm leading-relaxed text-amber-100/90">
+          <p>
+            Người phụ trách máy{' '}
+            <strong className="text-amber-300">{invite.fromMachineName}</strong> (
+            <strong>{invite.fromPlayerName}</strong>) đang mời bạn tham gia ván đấu{' '}
+            <strong>Cờ Tướng – Chinese Chess</strong>.
+          </p>
+
+          <div className="rounded-xl border border-amber-900/60 bg-[#241510] p-3.5 grid grid-cols-3 gap-2 text-center text-xs">
+            <div>
+              <div className="text-amber-200/70">Mã phòng</div>
+              <div className="font-mono font-extrabold text-amber-300 mt-0.5">
+                {invite.roomId}
+              </div>
+            </div>
+            <div>
+              <div className="text-amber-200/70">Đồng hồ</div>
+              <div className="font-mono font-bold text-white mt-0.5 flex items-center justify-center gap-1">
+                <Clock className="w-3 h-3 text-sky-300" />
+                <span>{formatTimeConfigSummary(invite.timeConfig)}</span>
+              </div>
+            </div>
+            <div>
+              <div className="text-amber-200/70">Bộ luật</div>
+              <div className="font-bold text-sky-300 mt-0.5">
+                {invite.rulePreset === 'casual' ? 'Giao hữu' : 'Quốc tế'}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-amber-900/60 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={() => onDecline(invite)}
+            className="px-4 py-2 text-xs font-bold rounded-xl border border-amber-800/70 bg-[#2A1812] hover:bg-[#3A221A] text-amber-100 cursor-pointer"
+          >
+            Từ chối
+          </button>
+          <button
+            type="button"
+            onClick={() => onAccept(invite)}
+            className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-extrabold rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Đồng ý vào phòng</span>
+          </button>
+        </div>
       </div>
     </div>
   );

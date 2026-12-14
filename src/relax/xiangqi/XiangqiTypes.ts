@@ -233,11 +233,33 @@ export type XiangqiOnlineRoomStatus =
   | 'FINISHED'
   | 'CANCELLED';
 
+export interface XiangqiMachineOption {
+  key: string;
+  name: string;
+  supervisor: string;
+}
+
+export interface XiangqiMachineInvite {
+  inviteId: string;
+  roomId: string;
+  fromPlayerName: string;
+  fromMachineKey: string;
+  fromMachineName: string;
+  targetMachineKey: string;
+  targetMachineName: string;
+  timeConfig: XiangqiTimeConfig;
+  rulePreset: XiangqiRulePreset;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface XiangqiPlayerPresence {
   playerId: string;
   name: string;
   color: XiangqiColor;
   elo: number;
+  machineKey?: string | null;
+  machineName?: string | null;
   connectionStatus: 'connected' | 'disconnected';
   lastSeenAt: number;
   rematchReady: boolean;
@@ -277,6 +299,8 @@ export interface XiangqiOnlineRoomState {
   endReason: XiangqiEndReason;
   pendingRequest: XiangqiPendingRequest | null;
   players: Partial<Record<XiangqiColor, XiangqiPlayerPresence>>;
+  targetMachineKey?: string | null;
+  targetMachineName?: string | null;
   createdAt: number;
   updatedAt: number;
   version: number;
@@ -286,11 +310,15 @@ export interface XiangqiRoomSummary {
   roomId: string;
   hostName: string;
   hostColor: XiangqiColor;
+  hostMachineKey?: string | null;
+  hostMachineName?: string | null;
   isPublic: boolean;
   playerCount: number;
   status: XiangqiOnlineRoomStatus;
   timeConfig: XiangqiTimeConfig;
   rulePreset: XiangqiRulePreset;
+  targetMachineKey?: string | null;
+  targetMachineName?: string | null;
   createdAt: number;
 }
 

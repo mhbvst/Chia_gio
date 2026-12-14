@@ -3,6 +3,7 @@ import { Home, Maximize2, Pause, Play, RotateCcw, ZoomIn, ZoomOut } from 'lucide
 import {
   getBoardThemeConfig,
   getBoardThemeCssVariables,
+  type GomokuThemeConfig,
 } from './BoardThemeManager';
 import { getStarPoints } from './GomokuEngine';
 import type {
@@ -37,7 +38,149 @@ export interface BoardRendererProps {
   onCellClick: (row: number, col: number) => void;
 }
 
-export const BoardRenderer: React.FC<BoardRendererProps> = ({
+interface GomokuBoardCellProps {
+  row: number;
+  col: number;
+  colLabel: string;
+  cell: GomokuCell;
+  theme: GomokuThemeConfig;
+  pieceStyle: GomokuPieceStyle;
+  currentTurn: GomokuMark;
+  canPlace: boolean;
+  interactive: boolean;
+  isLast: boolean;
+  isWinCell: boolean;
+  glowEffectsEnabled: boolean;
+  animationsEnabled: boolean;
+  onCellClick: (row: number, col: number) => void;
+}
+
+const GomokuBoardCell = React.memo<GomokuBoardCellProps>(({
+  row,
+  col,
+  colLabel,
+  cell,
+  theme,
+  pieceStyle,
+  currentTurn,
+  canPlace,
+  interactive,
+  isLast,
+  isWinCell,
+  glowEffectsEnabled,
+  animationsEnabled,
+  onCellClick,
+}) => {
+  let cellOverlayStyle: React.CSSProperties | undefined;
+  if (isWinCell) {
+    cellOverlayStyle = {
+      backgroundColor: theme.winCellBg,
+      boxShadow: `inset 0 0 0 1.5px ${theme.winLineColor}`,
+    };
+  } else if (isLast) {
+    cellOverlayStyle = {
+      backgroundColor: theme.lastMoveBg,
+    };
+  }
+
+  const ghostColor =
+    currentTurn === 'X'
+      ? pieceStyle === 'blue-yellow'
+        ? theme.isDarkSurface
+          ? '#38BDF8'
+          : '#0284C7'
+        : pieceStyle === 'glow'
+        ? '#38BDF8'
+        : pieceStyle === 'stone-bw'
+        ? '#18181B'
+        : theme.xColor
+      : pieceStyle === 'blue-yellow'
+      ? theme.isDarkSurface
+        ? '#FACC15'
+        : '#D97706'
+      : pieceStyle === 'glow'
+      ? '#E879F9'
+      : pieceStyle === 'stone-bw'
+      ? '#F8FAFC'
+      : theme.oColor;
+
+  return (
+    <button
+      type="button"
+      disabled={!canPlace && cell === null && !interactive}
+      onClick={canPlace ? () => onCellClick(row, col) : undefined}
+      aria-label={`Hàng ${row + 1} cột ${colLabel}${cell ? `, quân ${cell}` : ', trống'}`}
+      style={cellOverlayStyle}
+      className={`group relative flex items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+        canPlace ? 'cursor-pointer hover:bg-[var(--gm-hover-bg)]' : 'cursor-default'
+      }`}
+    >
+      {/* Pure CSS Hover Ghost Piece Preview (zero React state updates or extra SVG nodes) */}
+      {canPlace && (
+        <span
+          className="w-[62%] h-[62%] opacity-0 group-hover:opacity-45 transition-opacity duration-75 pointer-events-none flex items-center justify-center"
+          aria-hidden="true"
+        >
+          {currentTurn === 'X' ? (
+            <span className="relative w-full h-full flex items-center justify-center">
+              <span
+                className="absolute w-[84%] h-[2.5px] rounded-full rotate-45"
+                style={{ backgroundColor: ghostColor }}
+              />
+              <span
+                className="absolute w-[84%] h-[2.5px] rounded-full -rotate-45"
+                style={{ backgroundColor: ghostColor }}
+              />
+            </span>
+          ) : (
+            <span
+              className="w-[78%] h-[78%] rounded-full border-[2.5px]"
+              style={{ borderColor: ghostColor }}
+            />
+          )}
+        </span>
+      )}
+
+      {/* Placed Piece */}
+      {cell && (
+        <span className="w-[78%] h-[78%] flex items-center justify-center pointer-events-none">
+          <PieceRenderer
+            mark={cell}
+            theme={theme}
+            pieceStyle={pieceStyle}
+            isWin={isWinCell}
+            isLast={isLast}
+            glowEnabled={glowEffectsEnabled}
+            animated={animationsEnabled}
+            sharedStoneGradients={true}
+          />
+        </span>
+      )}
+
+      {/* Last-move Corner Marker Dot & Subtle Frame Ring */}
+      {isLast && !isWinCell && (
+        <>
+          <span
+            className={`absolute inset-[6%] rounded-md border pointer-events-none ${
+              animationsEnabled ? 'gomoku-last-ring' : ''
+            }`}
+            style={{ borderColor: theme.lastMoveRing }}
+            aria-hidden="true"
+          />
+          <span
+            className="absolute top-[5%] right-[5%] w-1.5 h-1.5 rounded-full pointer-events-none"
+            style={{ backgroundColor: theme.lastMoveRing }}
+            aria-hidden="true"
+          />
+        </>
+      )}
+    </button>
+  );
+});
+
+GomokuBoardCell.displayName = 'GomokuBoardCell';
+
+const BoardRendererComponent: React.FC<BoardRendererProps> = ({
   board,
   boardSize,
   boardTheme,
@@ -57,7 +200,6 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
   onExitToHub,
   onCellClick,
 }) => {
-  const [hovered, setHovered] = useState<GomokuCoord | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
 
   const theme = useMemo(() => getBoardThemeConfig(boardTheme), [boardTheme]);
@@ -125,10 +267,13 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
       ? winningLine[winningLine.length - 1]
       : null;
 
+  const isBoardInteractive = interactive && !paused;
+
   return (
     <div
       style={{
         ...(cssVars as React.CSSProperties),
+        ['--gm-hover-bg' as string]: theme.hoverCellBg,
         backgroundColor: theme.frameBg,
         borderColor: theme.frameBorder,
       }}
@@ -238,14 +383,26 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
                 backgroundColor: theme.boardBg,
                 backgroundImage: theme.boardGradient,
               }}
-              onMouseLeave={() => setHovered(null)}
             >
-              {/* Layer 1: Geometrically Exact SVG Grid Lines, Star Points & Winning Line */}
+              {/* Layer 1: Geometrically Exact SVG Grid Lines, Star Points, Shared Gradients & Winning Line */}
               <svg
                 viewBox={`0 0 ${boardSize} ${boardSize}`}
                 className="absolute inset-0 w-full h-full pointer-events-none"
                 aria-hidden="true"
               >
+                <defs>
+                  <radialGradient id="gomoku-stone-black" cx="35%" cy="32%" r="68%">
+                    <stop offset="0%" stopColor="#52525B" />
+                    <stop offset="45%" stopColor="#18181B" />
+                    <stop offset="100%" stopColor="#09090B" />
+                  </radialGradient>
+                  <radialGradient id="gomoku-stone-white" cx="35%" cy="30%" r="70%">
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="68%" stopColor="#F1F5F9" />
+                    <stop offset="100%" stopColor="#CBD5E1" />
+                  </radialGradient>
+                </defs>
+
                 {Array.from({ length: boardSize }, (_, i) => (
                   <React.Fragment key={i}>
                     <line
@@ -304,7 +461,7 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
                 )}
               </svg>
 
-              {/* Layer 2: Interactive Intersection Cell Targets */}
+              {/* Layer 2: Interactive Intersection Cell Targets (memoized per cell) */}
               <div
                 className="relative z-10 grid w-full h-full"
                 style={{
@@ -321,99 +478,26 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
                       lastMove.row === r &&
                       lastMove.col === c;
                     const isWinCell = winSet.has(key);
-                    const isInteractive = interactive && !paused;
-                    const isHovered =
-                      isInteractive &&
-                      cell === null &&
-                      hovered?.row === r &&
-                      hovered?.col === c;
-                    const canPlace = isInteractive && cell === null;
-
-                    let cellOverlayStyle: React.CSSProperties | undefined;
-                    if (isWinCell) {
-                      cellOverlayStyle = {
-                        backgroundColor: theme.winCellBg,
-                        boxShadow: `inset 0 0 0 1.5px ${theme.winLineColor}`,
-                      };
-                    } else if (isLast) {
-                      cellOverlayStyle = {
-                        backgroundColor: theme.lastMoveBg,
-                      };
-                    } else if (isHovered) {
-                      cellOverlayStyle = {
-                        backgroundColor: theme.hoverCellBg,
-                      };
-                    }
+                    const canPlace = isBoardInteractive && cell === null;
 
                     return (
-                      <button
+                      <GomokuBoardCell
                         key={key}
-                        type="button"
-                        disabled={!canPlace && cell === null && !interactive}
-                        onMouseEnter={() => {
-                          if (canPlace) setHovered({ row: r, col: c });
-                        }}
-                        onClick={() => {
-                          if (canPlace) onCellClick(r, c);
-                        }}
-                        aria-label={`Hàng ${r + 1} cột ${colLabels[c]}${
-                          cell ? `, quân ${cell}` : ', trống'
-                        }`}
-                        style={cellOverlayStyle}
-                        className={`relative flex items-center justify-center rounded-sm transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                          canPlace ? 'cursor-pointer' : 'cursor-default'
-                        }`}
-                      >
-                        {/* Hover Ghost Piece Preview */}
-                        {isHovered && (
-                          <span
-                            className="w-[74%] h-[74%] opacity-40 pointer-events-none flex items-center justify-center"
-                            aria-hidden="true"
-                          >
-                            <PieceRenderer
-                              mark={currentTurn}
-                              theme={theme}
-                              pieceStyle={pieceStyle}
-                              glowEnabled={false}
-                              animated={false}
-                              isGhost={true}
-                            />
-                          </span>
-                        )}
-
-                        {/* Placed Piece */}
-                        {cell && (
-                          <span className="w-[78%] h-[78%] flex items-center justify-center pointer-events-none">
-                            <PieceRenderer
-                              mark={cell}
-                              theme={theme}
-                              pieceStyle={pieceStyle}
-                              isWin={isWinCell}
-                              isLast={isLast}
-                              glowEnabled={glowEffectsEnabled}
-                              animated={animationsEnabled}
-                            />
-                          </span>
-                        )}
-
-                        {/* Last-move Corner Marker Dot & Subtle Frame Ring */}
-                        {isLast && !isWinCell && (
-                          <>
-                            <span
-                              className={`absolute inset-[6%] rounded-md border pointer-events-none ${
-                                animationsEnabled ? 'gomoku-last-ring' : ''
-                              }`}
-                              style={{ borderColor: theme.lastMoveRing }}
-                              aria-hidden="true"
-                            />
-                            <span
-                              className="absolute top-[5%] right-[5%] w-1.5 h-1.5 rounded-full pointer-events-none"
-                              style={{ backgroundColor: theme.lastMoveRing }}
-                              aria-hidden="true"
-                            />
-                          </>
-                        )}
-                      </button>
+                        row={r}
+                        col={c}
+                        colLabel={colLabels[c]}
+                        cell={cell}
+                        theme={theme}
+                        pieceStyle={pieceStyle}
+                        currentTurn={currentTurn}
+                        canPlace={canPlace}
+                        interactive={interactive}
+                        isLast={isLast}
+                        isWinCell={isWinCell}
+                        glowEffectsEnabled={glowEffectsEnabled}
+                        animationsEnabled={animationsEnabled}
+                        onCellClick={onCellClick}
+                      />
                     );
                   })
                 )}
@@ -478,3 +562,5 @@ export const BoardRenderer: React.FC<BoardRendererProps> = ({
     </div>
   );
 };
+
+export const BoardRenderer = React.memo(BoardRendererComponent);

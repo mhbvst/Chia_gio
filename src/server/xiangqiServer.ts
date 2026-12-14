@@ -22,6 +22,7 @@ import type {
   XiangqiCoord,
   XiangqiEndReason,
   XiangqiLeaderboardEntry,
+  XiangqiMachineInvite,
   XiangqiMoveRecord,
   XiangqiOnlineRoomState,
   XiangqiOnlineRoomStatus,
@@ -75,6 +76,8 @@ interface InternalRoom {
   endReason: XiangqiEndReason;
   pendingRequest: XiangqiPendingRequest | null;
   players: Partial<Record<XiangqiColor, InternalSeat>>;
+  targetMachineKey: string | null;
+  targetMachineName: string | null;
   createdAt: number;
   updatedAt: number;
   version: number;
@@ -94,6 +97,8 @@ interface ClientSessionMeta {
   playerId: string | null;
   playerName: string | null;
   elo: number;
+  lockedMachineKey: string | null;
+  lockedMachineName: string | null;
   roomId: string | null;
   isAlive: boolean;
 }
@@ -103,11 +108,24 @@ const ROOM_ID_RE = /^[A-Z0-9]{4,12}$/;
 const PLAYER_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
 const WAITING_ROOM_TTL_MS = 30 * 60_000;
 const FINISHED_ROOM_TTL_MS = 25 * 60_000;
+const INVITE_TTL_MS = 120_000;
 
 function sanitizeName(raw: unknown, fallback = 'Kỳ thủ'): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 32);
   return cleaned || fallback;
+}
+
+function sanitizeMachineKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().slice(0, 32);
+  return /^[A-Z0-9_-]{2,32}$/.test(cleaned) ? cleaned : null;
+}
+
+function sanitizeMachineName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().slice(0, 48);
+  return cleaned || null;
 }
 
 function sanitizeElo(raw: unknown): number {
@@ -219,6 +237,8 @@ function toPublicPlayer(seat: InternalSeat, timeRemainingMs: number | null): Xia
     name: seat.name,
     color: seat.color,
     elo: seat.elo,
+    machineKey: seat.machineKey,
+    machineName: seat.machineName,
     connectionStatus: seat.connectionStatus,
     lastSeenAt: seat.lastSeenAt,
     rematchReady: Boolean(seat.rematchReady),
@@ -246,7 +266,7 @@ function toPublicRoomState(room: InternalRoom, now = Date.now()): XiangqiOnlineR
     board: cloneXiangqiBoard(room.board),
     currentTurn: room.currentTurn,
     moves: [...room.moves],
-    positionKeys: [...room.positionKeys],
+    positionKeys: [],
     noCapturePlies: room.noCapturePlies,
     inCheckColor: room.inCheckColor,
     checkingCoords: [...room.checkingCoords],
@@ -258,6 +278,8 @@ function toPublicRoomState(room: InternalRoom, now = Date.now()): XiangqiOnlineR
     endReason: room.endReason,
     pendingRequest: room.pendingRequest,
     players,
+    targetMachineKey: room.targetMachineKey,
+    targetMachineName: room.targetMachineName,
     createdAt: room.createdAt,
     updatedAt: room.updatedAt,
     version: room.version,
@@ -277,11 +299,15 @@ function toRoomSummary(room: InternalRoom): XiangqiRoomSummary {
     roomId: room.roomId,
     hostName: hostSeat?.name || 'Chủ phòng',
     hostColor: hostSeat?.color || 'red',
+    hostMachineKey: hostSeat?.machineKey || null,
+    hostMachineName: hostSeat?.machineName || null,
     isPublic: room.isPublic,
     playerCount,
     status: room.status,
     timeConfig: room.timeConfig,
     rulePreset: room.rulePreset,
+    targetMachineKey: room.targetMachineKey,
+    targetMachineName: room.targetMachineName,
     createdAt: room.createdAt,
   };
 }
@@ -290,6 +316,7 @@ export function createXiangqiManager(app: Express): {
   attachWebSocket: (httpServer: HttpServer) => void;
 } {
   const rooms = new Map<string, InternalRoom>();
+  const invites = new Map<string, XiangqiMachineInvite>();
   const quickQueue: QuickMatchEntry[] = [];
   const tournaments = new Map<string, XiangqiTournament>();
   const onlineLeaderboard = new Map<string, XiangqiLeaderboardEntry>();
@@ -305,6 +332,46 @@ export function createXiangqiManager(app: Express): {
 
   const sendError = (ws: WebSocket, code: string, message: string) => {
     sendJson(ws, { type: 'error', code, message });
+  };
+
+  const getOnlineMachineKeys = (): string[] => {
+    const keys = new Set<string>();
+    for (const c of clients) {
+      if (c.lockedMachineKey && c.ws.readyState === WebSocket.OPEN) {
+        keys.add(c.lockedMachineKey);
+      }
+    }
+    return Array.from(keys);
+  };
+
+  const broadcastOnlineMachines = () => {
+    const onlineMachines = getOnlineMachineKeys();
+    for (const c of clients) {
+      if (c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, { type: 'presence:machines', onlineMachines });
+      }
+    }
+  };
+
+  const broadcastToMachine = (machineKey: string, payload: unknown) => {
+    for (const c of clients) {
+      if (c.lockedMachineKey === machineKey && c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, payload);
+      }
+    }
+  };
+
+  const cancelInvitesForRoom = (roomId: string, targetMachineKey?: string | null) => {
+    let targetKey = targetMachineKey || null;
+    for (const [invId, inv] of invites.entries()) {
+      if (inv.roomId === roomId) {
+        if (!targetKey) targetKey = inv.targetMachineKey;
+        invites.delete(invId);
+      }
+    }
+    if (targetKey) {
+      broadcastToMachine(targetKey, { type: 'invite:cancelled', roomId });
+    }
   };
 
   const findSeatByPlayerId = (room: InternalRoom, playerId: string): InternalSeat | null => {
@@ -332,12 +399,17 @@ export function createXiangqiManager(app: Express): {
     return { room, seat };
   };
 
-  const broadcastRoomState = (room: InternalRoom, eventType = 'room:state') => {
+  const broadcastRoomState = (
+    room: InternalRoom,
+    eventType = 'room:state',
+    excludeWs?: WebSocket | Set<WebSocket>
+  ) => {
     const snap = toPublicRoomState(room);
     for (const c of clients) {
-      if (c.roomId === room.roomId && c.ws.readyState === WebSocket.OPEN) {
-        sendJson(c.ws, { type: eventType, room: snap });
-      }
+      if (c.roomId !== room.roomId || c.ws.readyState !== WebSocket.OPEN) continue;
+      if (excludeWs instanceof WebSocket && c.ws === excludeWs) continue;
+      if (excludeWs instanceof Set && excludeWs.has(c.ws)) continue;
+      sendJson(c.ws, { type: eventType, room: snap });
     }
   };
 
@@ -534,6 +606,10 @@ export function createXiangqiManager(app: Express): {
     res.json({ ok: true, rooms: list });
   });
 
+  app.get('/api/xiangqi/online-machines', (_req, res) => {
+    res.json({ ok: true, onlineMachines: getOnlineMachineKeys() });
+  });
+
   app.get('/api/xiangqi/rooms/:roomId', (req, res) => {
     const code = String(req.params.roomId || '').trim().toUpperCase();
     if (!ROOM_ID_RE.test(code)) {
@@ -570,6 +646,10 @@ export function createXiangqiManager(app: Express): {
     hostName: string;
     hostElo: number;
     hostColor: XiangqiColor;
+    hostMachineKey?: string | null;
+    hostMachineName?: string | null;
+    targetMachineKey?: string | null;
+    targetMachineName?: string | null;
     isPublic: boolean;
     isQuickMatch: boolean;
     timeConfig: XiangqiTimeConfig;
@@ -586,6 +666,8 @@ export function createXiangqiManager(app: Express): {
       name: params.hostName,
       color: params.hostColor,
       elo: params.hostElo,
+      machineKey: params.hostMachineKey ?? null,
+      machineName: params.hostMachineName ?? null,
       connectionStatus: 'connected',
       lastSeenAt: now,
       rematchReady: false,
@@ -626,6 +708,8 @@ export function createXiangqiManager(app: Express): {
       endReason: null,
       pendingRequest: null,
       players: { [params.hostColor]: hostSeat },
+      targetMachineKey: params.targetMachineKey ?? null,
+      targetMachineName: params.targetMachineName ?? null,
       createdAt: now,
       updatedAt: now,
       version: 1,
@@ -654,12 +738,18 @@ export function createXiangqiManager(app: Express): {
       playerId: null,
       playerName: null,
       elo: 1200,
+      lockedMachineKey: null,
+      lockedMachineName: null,
       roomId: null,
       isAlive: true,
     };
     clients.add(meta);
 
-    sendJson(ws, { type: 'ws:connected', serverNow: Date.now() });
+    sendJson(ws, {
+      type: 'ws:connected',
+      serverNow: Date.now(),
+      onlineMachines: getOnlineMachineKeys(),
+    });
 
     ws.on('pong', () => {
       meta.isAlive = true;
@@ -691,6 +781,7 @@ export function createXiangqiManager(app: Express): {
         }
 
         case 'presence:register': {
+          const prevLockedKey = meta.lockedMachineKey;
           const pid =
             typeof msg.playerId === 'string' && PLAYER_ID_RE.test(msg.playerId.trim())
               ? msg.playerId.trim()
@@ -698,6 +789,32 @@ export function createXiangqiManager(app: Express): {
           meta.playerId = pid;
           meta.playerName = sanitizeName(msg.playerName, 'Kỳ thủ');
           meta.elo = sanitizeElo(msg.elo);
+          meta.lockedMachineKey = sanitizeMachineKey(msg.lockedMachineKey);
+          meta.lockedMachineName = sanitizeMachineName(msg.lockedMachineName);
+
+          if (prevLockedKey !== meta.lockedMachineKey) {
+            broadcastOnlineMachines();
+          } else {
+            sendJson(ws, {
+              type: 'presence:machines',
+              onlineMachines: getOnlineMachineKeys(),
+            });
+          }
+
+          if (meta.lockedMachineKey) {
+            for (const inv of invites.values()) {
+              if (inv.targetMachineKey === meta.lockedMachineKey && inv.expiresAt > now) {
+                const targetRoom = rooms.get(inv.roomId);
+                if (
+                  targetRoom &&
+                  targetRoom.status === 'WAITING' &&
+                  inv.fromMachineKey !== meta.lockedMachineKey
+                ) {
+                  sendJson(ws, { type: 'invite:incoming', invite: inv });
+                }
+              }
+            }
+          }
           break;
         }
 
@@ -716,12 +833,17 @@ export function createXiangqiManager(app: Express): {
           const isPublic = msg.isPublic !== false;
           const timeConfig = sanitizeTimeConfig(msg.timeConfig);
           const rulePreset = sanitizeRulePreset(msg.rulePreset);
+          const fromMachineKey = sanitizeMachineKey(msg.fromMachineKey) ?? meta.lockedMachineKey;
+          const fromMachineName = sanitizeMachineName(msg.fromMachineName) ?? meta.lockedMachineName;
+          const targetMachineKey = sanitizeMachineKey(msg.targetMachineKey);
+          const targetMachineName = sanitizeMachineName(msg.targetMachineName);
 
           if (meta.roomId) {
             const prev = rooms.get(meta.roomId);
             if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
               prev.status = 'CANCELLED';
               prev.updatedAt = now;
+              cancelInvitesForRoom(prev.roomId, prev.targetMachineKey);
               broadcastRoomState(prev, 'room:cancelled');
               rooms.delete(prev.roomId);
             }
@@ -736,6 +858,10 @@ export function createXiangqiManager(app: Express): {
             hostName: playerName,
             hostElo: elo,
             hostColor,
+            hostMachineKey: fromMachineKey,
+            hostMachineName: fromMachineName,
+            targetMachineKey,
+            targetMachineName,
             isPublic,
             isQuickMatch: false,
             timeConfig,
@@ -750,6 +876,27 @@ export function createXiangqiManager(app: Express): {
             seatToken: hostSeat.seatToken,
             playerId: pid,
           });
+
+          if (targetMachineKey && targetMachineName) {
+            const invite: XiangqiMachineInvite = {
+              inviteId: `inv_${crypto.randomBytes(6).toString('hex')}`,
+              roomId: room.roomId,
+              fromPlayerName: playerName,
+              fromMachineKey: fromMachineKey || 'WORKSTATION',
+              fromMachineName: fromMachineName || 'Máy trạm khác',
+              targetMachineKey,
+              targetMachineName,
+              timeConfig,
+              rulePreset,
+              createdAt: now,
+              expiresAt: now + INVITE_TTL_MS,
+            };
+            invites.set(invite.inviteId, invite);
+            broadcastToMachine(targetMachineKey, {
+              type: 'invite:incoming',
+              invite,
+            });
+          }
           break;
         }
 
@@ -776,16 +923,22 @@ export function createXiangqiManager(app: Express): {
             if (prev && prev.status === 'WAITING' && prev.hostPlayerId === pid) {
               prev.status = 'CANCELLED';
               prev.updatedAt = now;
+              cancelInvitesForRoom(prev.roomId, prev.targetMachineKey);
               broadcastRoomState(prev, 'room:cancelled');
               rooms.delete(prev.roomId);
             }
           }
+
+          const machineKey = sanitizeMachineKey(msg.machineKey) ?? meta.lockedMachineKey;
+          const machineName = sanitizeMachineName(msg.machineName) ?? meta.lockedMachineName;
 
           const existingSeat = findSeatByPlayerId(room, pid);
           if (existingSeat) {
             existingSeat.connectionStatus = 'connected';
             existingSeat.leftRoom = false;
             existingSeat.lastSeenAt = now;
+            if (machineKey) existingSeat.machineKey = machineKey;
+            if (machineName) existingSeat.machineName = machineName;
             meta.playerId = pid;
             meta.roomId = room.roomId;
             sendJson(ws, {
@@ -795,7 +948,7 @@ export function createXiangqiManager(app: Express): {
               seatToken: existingSeat.seatToken,
               playerId: pid,
             });
-            broadcastRoomState(room);
+            broadcastRoomState(room, 'room:state', ws);
             return;
           }
 
@@ -821,6 +974,8 @@ export function createXiangqiManager(app: Express): {
             name: playerName,
             color: openColor,
             elo,
+            machineKey,
+            machineName,
             connectionStatus: 'connected',
             lastSeenAt: now,
             rematchReady: false,
@@ -834,6 +989,8 @@ export function createXiangqiManager(app: Express): {
           room.updatedAt = now;
           room.version += 1;
 
+          cancelInvitesForRoom(room.roomId, room.targetMachineKey);
+
           meta.playerId = pid;
           meta.playerName = playerName;
           meta.elo = elo;
@@ -846,7 +1003,7 @@ export function createXiangqiManager(app: Express): {
             seatToken: guestSeat.seatToken,
             playerId: pid,
           });
-          broadcastRoomState(room);
+          broadcastRoomState(room, 'room:state', ws);
           break;
         }
 
@@ -872,7 +1029,7 @@ export function createXiangqiManager(app: Express): {
             seatToken: seat.seatToken,
             playerId: seat.playerId,
           });
-          broadcastRoomState(room);
+          broadcastRoomState(room, 'room:state', ws);
           break;
         }
 
@@ -968,8 +1125,10 @@ export function createXiangqiManager(app: Express): {
           const oppClient = Array.from(clients).find(
             (c) => c.playerId === opponent.playerId && c.ws.readyState === WebSocket.OPEN
           );
+          const excludedSockets = new Set<WebSocket>([ws]);
           if (oppClient) {
             oppClient.roomId = room.roomId;
+            excludedSockets.add(oppClient.ws);
             sendJson(oppClient.ws, {
               type: 'room:joined',
               room: toPublicRoomState(room, now),
@@ -986,7 +1145,7 @@ export function createXiangqiManager(app: Express): {
             seatToken: guestSeat.seatToken,
             playerId: guestSeat.playerId,
           });
-          broadcastRoomState(room);
+          broadcastRoomState(room, 'room:state', excludedSockets);
           break;
         }
 
@@ -1244,6 +1403,7 @@ export function createXiangqiManager(app: Express): {
           if (room.status === 'WAITING' && room.hostPlayerId === seat.playerId) {
             room.status = 'CANCELLED';
             room.updatedAt = now;
+            cancelInvitesForRoom(room.roomId, room.targetMachineKey);
             broadcastRoomState(room, 'room:cancelled');
             rooms.delete(room.roomId);
           }
@@ -1259,6 +1419,7 @@ export function createXiangqiManager(app: Express): {
           if (room.status === 'WAITING') {
             if (room.hostPlayerId === seat.playerId) {
               room.status = 'CANCELLED';
+              cancelInvitesForRoom(room.roomId, room.targetMachineKey);
               broadcastRoomState(room, 'room:cancelled');
               rooms.delete(room.roomId);
             } else {
@@ -1360,9 +1521,9 @@ export function createXiangqiManager(app: Express): {
                 }
               }
             }
+          } else {
+            broadcastRoomState(room);
           }
-
-          broadcastRoomState(room);
           break;
         }
 
@@ -1601,11 +1762,34 @@ export function createXiangqiManager(app: Express): {
           }
           break;
         }
+        case 'invite:decline': {
+          const inviteId = typeof msg.inviteId === 'string' ? msg.inviteId.trim() : '';
+          const inv = invites.get(inviteId);
+          if (inv) {
+            invites.delete(inviteId);
+            const room = rooms.get(inv.roomId);
+            if (room) {
+              for (const c of clients) {
+                if (c.roomId === room.roomId && c.ws.readyState === WebSocket.OPEN) {
+                  sendJson(c.ws, {
+                    type: 'invite:declined',
+                    roomId: room.roomId,
+                    targetMachineName: inv.targetMachineName,
+                  });
+                }
+              }
+            }
+          }
+          break;
+        }
       }
     });
 
     ws.on('close', () => {
       clients.delete(meta);
+      if (meta.lockedMachineKey) {
+        broadcastOnlineMachines();
+      }
       if (meta.playerId) {
         const qIdx = quickQueue.findIndex((q) => q.playerId === meta.playerId);
         if (qIdx >= 0) quickQueue.splice(qIdx, 1);
@@ -1635,6 +1819,13 @@ export function createXiangqiManager(app: Express): {
   // 1s Server-authoritative clock timeout + disconnect grace check + room GC
   const intervalId = setInterval(() => {
     const now = Date.now();
+
+    for (const [inviteId, inv] of invites.entries()) {
+      if (inv.expiresAt <= now) {
+        invites.delete(inviteId);
+      }
+    }
+
     for (const [roomId, room] of rooms.entries()) {
       if (room.status === 'PLAYING') {
         const clocks = computeLiveClocks(room, now);
@@ -1682,6 +1873,7 @@ export function createXiangqiManager(app: Express): {
         }
       } else if (room.status === 'WAITING' && now - room.updatedAt >= WAITING_ROOM_TTL_MS) {
         room.status = 'CANCELLED';
+        cancelInvitesForRoom(room.roomId, room.targetMachineKey);
         broadcastRoomState(room, 'room:cancelled');
         rooms.delete(roomId);
       } else if (

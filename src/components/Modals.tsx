@@ -157,7 +157,7 @@ export const QuickPickConfirmModal: React.FC<QuickPickConfirmModalProps> = ({
     <ModalShell
       open={Boolean(target)}
       title="Xác nhận chọn nhanh ca chụp"
-      subtitle="Ưu tiên khoảng trống ngay trước giờ hiện tại, giờ hiện tại hoặc tăng dần tiếp theo (Phím tắt T)"
+      subtitle="Ưu tiên ô đang hiển thị giờ hiện tại, sau đó tăng dần các khung giờ ngay sau giờ hiện tại (Phím tắt T)"
       onClose={onCancel}
     >
       {target && (

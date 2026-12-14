@@ -438,7 +438,7 @@ export function loadXiangqiOnlineSession(): XiangqiOnlineSession | null {
     const parsed = JSON.parse(raw) as Partial<XiangqiOnlineSession>;
     if (!parsed || typeof parsed !== 'object') return null;
     if (!parsed.roomId || !parsed.seatToken || !parsed.playerId) return null;
-    if (Date.now() - Number(parsed.savedAt || 0) > 2 * 60 * 60_000) {
+    if (Date.now() - Number(parsed.savedAt || 0) > 25 * 60_000) {
       clearXiangqiOnlineSession();
       return null;
     }

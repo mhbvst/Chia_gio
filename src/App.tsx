@@ -24,6 +24,10 @@ import { GomokuIncomingInviteModal } from './relax/gomoku/GomokuModals';
 import { loadGomokuSettings } from './relax/gomoku/GomokuStorage';
 import type { GomokuMachineInvite, GomokuMachineOption } from './relax/gomoku/GomokuTypes';
 import { gomokuWsClient } from './relax/gomoku/gomokuWsClient';
+import { XiangqiIncomingInviteModal } from './relax/xiangqi/XiangqiModals';
+import { loadXiangqiSettings, loadXiangqiStats } from './relax/xiangqi/XiangqiStorage';
+import type { XiangqiMachineInvite } from './relax/xiangqi/XiangqiTypes';
+import { xiangqiWsClient } from './relax/xiangqi/xiangqiWsClient';
 import radiologyBannerWebp from './assets/images/xray_department_banner_1795454558629.webp';
 import radiologyBannerMobileWebp from './assets/images/xray_department_banner_1795454558629_688w.webp';
 import radiologyBannerLqip from './assets/images/xray_department_banner_1795454558629_lqip.webp?inline';
@@ -275,6 +279,7 @@ export default function App() {
     initialInviteCtx.gameId === 'xiangqi' ? initialInviteCtx.roomCode : null
   );
   const [incomingGomokuInvite, setIncomingGomokuInvite] = useState<GomokuMachineInvite | null>(null);
+  const [incomingXiangqiInvite, setIncomingXiangqiInvite] = useState<XiangqiMachineInvite | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
   );
@@ -426,11 +431,13 @@ export default function App() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [themeMenuOpen]);
 
-  // Real-time 1s timer for NOW marker & overdue status
+  // Real-time 1s timer for NOW marker & overdue status (paused while playing in RelaxMenu or invite guest mode)
   useEffect(() => {
+    if (isInviteGuestMode || activeSection !== 'schedule') return;
+    setNowTick(Date.now());
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [isInviteGuestMode, activeSection]);
 
   const syncInFlightRef = useRef(false);
   const silentFailStreakRef = useRef(0);
@@ -647,10 +654,16 @@ export default function App() {
 
   // Listen for real-time workstation invitations (even while on X-ray schedule view)
   useEffect(() => {
-    const unsub = gomokuWsClient.subscribe((snap) => {
+    const unsubGomoku = gomokuWsClient.subscribe((snap) => {
       setIncomingGomokuInvite(snap.incomingInvite);
     });
-    return unsub;
+    const unsubXiangqi = xiangqiWsClient.subscribe((snap) => {
+      setIncomingXiangqiInvite(snap.incomingInvite);
+    });
+    return () => {
+      unsubGomoku();
+      unsubXiangqi();
+    };
   }, []);
 
   useEffect(() => {
@@ -661,6 +674,14 @@ export default function App() {
         lockedMachineKey: null,
         lockedMachineName: null,
       });
+      const xSettings = loadXiangqiSettings();
+      const xStats = loadXiangqiStats();
+      xiangqiWsClient.setPresence({
+        playerName: xSettings.playerName,
+        elo: xStats.elo,
+        lockedMachineKey: null,
+        lockedMachineName: null,
+      });
       return;
     }
     if (!lockedMachine && !relaxMounted) return;
@@ -668,6 +689,14 @@ export default function App() {
     const gSettings = loadGomokuSettings();
     gomokuWsClient.setPresence({
       playerName: gSettings.playerName,
+      lockedMachineKey: lockedMachine,
+      lockedMachineName: lockedCfg?.name || null,
+    });
+    const xSettings = loadXiangqiSettings();
+    const xStats = loadXiangqiStats();
+    xiangqiWsClient.setPresence({
+      playerName: xSettings.playerName,
+      elo: xStats.elo,
       lockedMachineKey: lockedMachine,
       lockedMachineName: lockedCfg?.name || null,
     });
@@ -717,6 +746,16 @@ export default function App() {
     }
     return totals;
   }, [dynamicMachines]);
+
+  const totalCheckedAllMachines = useMemo(
+    () => dynamicMachines.reduce((sum, m) => sum + (checkedCounts[m.key] ?? 0), 0),
+    [dynamicMachines, checkedCounts]
+  );
+
+  const totalCapacityAllMachines = useMemo(
+    () => dynamicMachines.reduce((sum, m) => sum + (totalSlotsByMachine[m.key] ?? 0), 0),
+    [dynamicMachines, totalSlotsByMachine]
+  );
 
   // Start time of the most recently selected slot (ca chụp đã chọn sau cùng)
   const lastPickedStart = useMemo(() => {
@@ -947,17 +986,12 @@ export default function App() {
     let pickedIdx = -1;
     let isBeforeCurrent = false;
 
-    // Ưu tiên 1: Khoảng thời gian ngay trước khoảng thời gian hiện tại đang hiển thị (nếu trống)
-    if (currentIdx - 1 >= 0 && isEmptySlot(orderedSlots[currentIdx - 1])) {
-      pickedIdx = currentIdx - 1;
-      isBeforeCurrent = true;
-    }
-    // Ưu tiên 2: Khoảng thời gian hiện tại đang hiển thị (nếu trống)
-    else if (currentIdx >= 0 && isEmptySlot(orderedSlots[currentIdx])) {
+    // Ưu tiên 1: Ô đang hiển thị giờ hiện tại (nếu trống)
+    if (currentIdx >= 0 && isEmptySlot(orderedSlots[currentIdx])) {
       pickedIdx = currentIdx;
       isBeforeCurrent = false;
     }
-    // Ưu tiên 3: Tăng dần các khoảng thời gian tiếp theo khi đang trống
+    // Ưu tiên 2: Tăng dần các khung giờ trống ngay sau ô giờ hiện tại
     else {
       const startAsc = currentIdx >= 0 ? currentIdx + 1 : 0;
       for (let i = startAsc; i < orderedSlots.length; i++) {
@@ -968,8 +1002,8 @@ export default function App() {
         }
       }
       // Dự phòng nếu các khung giờ từ hiện tại đến cuối ngày đã kín hoàn toàn
-      if (pickedIdx === -1 && currentIdx >= 2) {
-        for (let i = currentIdx - 2; i >= 0; i--) {
+      if (pickedIdx === -1 && currentIdx >= 1) {
+        for (let i = currentIdx - 1; i >= 0; i--) {
           if (isEmptySlot(orderedSlots[i])) {
             pickedIdx = i;
             isBeforeCurrent = true;
@@ -1715,7 +1749,7 @@ export default function App() {
       >
         {/* Top Header (hidden when accessed via Gomoku invite link) */}
         {!isInviteGuestMode && (
-        <header className="no-print relative z-30 bg-white dark:bg-slate-900 border-b border-[#C7D6E8] dark:border-slate-800 px-4 sm:px-6 py-2.5">
+        <header className="no-print relative z-40 bg-white dark:bg-slate-900 border-b border-[#C7D6E8] dark:border-slate-800 px-4 sm:px-6 py-2.5">
           <div className="max-w-[1360px] mx-auto flex flex-wrap items-center justify-between gap-3">
             {/* Left: Mobile drawer button + Contextual Breadcrumb */}
             <div className="flex items-center gap-3 min-w-0">
@@ -2055,6 +2089,20 @@ export default function App() {
                     );
                   })}
                 </div>
+
+                {/* Combined Total Across Both Machines */}
+                <div
+                  className="inline-flex items-center gap-2 h-[38px] sm:h-[42px] px-3.5 rounded-lg border border-[#B6CBE3] dark:border-slate-700 bg-[#F4F8FF] dark:bg-slate-800/90 text-xs sm:text-sm whitespace-nowrap shrink-0"
+                  title={`Tổng số ca đã chọn trên cả ${dynamicMachines.length} máy (${totalCheckedAllMachines}/${totalCapacityAllMachines} ca)`}
+                  aria-label={`Tổng ${dynamicMachines.length} máy: ${totalCheckedAllMachines} trên ${totalCapacityAllMachines} ca`}
+                >
+                  <span className="font-bold text-[#334155] dark:text-slate-300">
+                    Tổng {dynamicMachines.length} máy
+                  </span>
+                  <span className="font-mono font-extrabold tabular-nums text-[#083578] dark:text-sky-300">
+                    {totalCheckedAllMachines}/{totalCapacityAllMachines}
+                  </span>
+                </div>
               </div>
 
               {/* Right: Date Picker + Prev/Next Day + Settings */}
@@ -2369,19 +2417,34 @@ export default function App() {
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       {!isInviteGuestMode && (
-        <GomokuIncomingInviteModal
-          invite={incomingGomokuInvite}
-          onAccept={(inv) => {
-            gomokuWsClient.clearIncomingInvite();
-            setPendingGomokuJoinRoomId(inv.roomId);
-            setRequestedRelaxGame('caro');
-            setRelaxMounted(true);
-            setActiveSection('relax');
-          }}
-          onDecline={(inv) => {
-            gomokuWsClient.declineIncomingInvite(inv.inviteId);
-          }}
-        />
+        <>
+          <GomokuIncomingInviteModal
+            invite={incomingGomokuInvite}
+            onAccept={(inv) => {
+              gomokuWsClient.clearIncomingInvite();
+              setPendingGomokuJoinRoomId(inv.roomId);
+              setRequestedRelaxGame('caro');
+              setRelaxMounted(true);
+              setActiveSection('relax');
+            }}
+            onDecline={(inv) => {
+              gomokuWsClient.declineIncomingInvite(inv.inviteId);
+            }}
+          />
+          <XiangqiIncomingInviteModal
+            invite={incomingXiangqiInvite}
+            onAccept={(inv) => {
+              xiangqiWsClient.clearIncomingInvite();
+              setPendingXiangqiJoinRoomId(inv.roomId);
+              setRequestedRelaxGame('xiangqi');
+              setRelaxMounted(true);
+              setActiveSection('relax');
+            }}
+            onDecline={(inv) => {
+              xiangqiWsClient.declineIncomingInvite(inv.inviteId);
+            }}
+          />
+        </>
       )}
     </div>
   );

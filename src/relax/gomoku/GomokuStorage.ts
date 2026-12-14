@@ -295,6 +295,8 @@ export function clearGomokuHistory(): GomokuStats {
   return empty;
 }
 
+const ONLINE_SESSION_TTL_MS = 25 * 60_000;
+
 export function loadGomokuOnlineSession(): GomokuOnlineSession | null {
   try {
     const raw = sessionStorage.getItem(GOMOKU_ONLINE_SESSION_KEY);
@@ -307,6 +309,11 @@ export function loadGomokuOnlineSession(): GomokuOnlineSession | null {
       typeof parsed.seatToken === 'string' &&
       (parsed.mark === 'X' || parsed.mark === 'O')
     ) {
+      const savedAt = Number(parsed.savedAt) || Date.now();
+      if (Date.now() - savedAt > ONLINE_SESSION_TTL_MS) {
+        sessionStorage.removeItem(GOMOKU_ONLINE_SESSION_KEY);
+        return null;
+      }
       return {
         roomId: parsed.roomId,
         playerId: parsed.playerId,
@@ -316,7 +323,7 @@ export function loadGomokuOnlineSession(): GomokuOnlineSession | null {
             ? parsed.playerName.trim()
             : 'Người chơi',
         mark: parsed.mark,
-        savedAt: Number(parsed.savedAt) || Date.now(),
+        savedAt,
       };
     }
   } catch {

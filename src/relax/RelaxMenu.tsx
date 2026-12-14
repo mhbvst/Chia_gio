@@ -379,6 +379,10 @@ export const RelaxMenu: React.FC<RelaxMenuProps> = ({
           onSyncGlobalSound={(next) => setSoundEnabled(next)}
           onPauseStateChange={handlePauseStateChange}
           onExitToHub={() => setActiveGame(null)}
+          machines={machines}
+          currentMachineKey={currentMachineKey}
+          currentMachineName={currentMachineName}
+          lockedMachineKey={lockedMachineKey}
           pendingJoinRoomId={pendingXiangqiJoinRoomId}
           onConsumePendingJoinRoom={onConsumePendingXiangqiJoin}
         />
