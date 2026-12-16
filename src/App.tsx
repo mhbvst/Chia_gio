@@ -7,6 +7,7 @@ import {
   CalendarCheck,
   ChevronLeft,
   ChevronRight,
+  FileCheck2,
   FileSpreadsheet,
   Gamepad2,
   Lock,
@@ -94,6 +95,7 @@ import {
   MultitaskingClockPipHandle,
 } from './components/MultitaskingClockPip';
 import { DashboardView } from './components/DashboardView';
+import { XRayReconciliation } from './reconciliation/XRayReconciliation';
 import { exportScheduleExcel } from './utils/excelExport';
 import { exportSchedulePdf } from './utils/pdfExport';
 
@@ -267,9 +269,10 @@ export default function App() {
   });
 
   // ===== Active Workspace Section & Sidebar state =====
-  const [activeSection, setActiveSection] = useState<'schedule' | 'dashboard' | 'relax'>(() =>
+  const [activeSection, setActiveSection] = useState<'schedule' | 'dashboard' | 'reconciliation' | 'relax'>(() =>
     initialInviteCtx.isInviteGuest ? 'relax' : 'schedule'
   );
+  const [reconciliationMounted, setReconciliationMounted] = useState(false);
   const [relaxMounted, setRelaxMounted] = useState(() => initialInviteCtx.isInviteGuest);
   const [requestedRelaxGame, setRequestedRelaxGame] = useState<RelaxGameId | null>(() =>
     initialInviteCtx.gameId
@@ -1659,38 +1662,55 @@ export default function App() {
             </div>
           </div>
 
-          {/* Group 2: Analytics Dashboard */}
+          {/* Group 2: Analytics & Reconciliation */}
           <div>
             {!compact && (
               <div className="px-2.5 mb-2 text-[11px] font-bold tracking-wider text-[#334155] dark:text-slate-400 uppercase">
-                Thống kê
+                Thống kê & Đối soát
               </div>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSection('dashboard');
-                setMobileSidebarOpen(false);
-              }}
-              aria-current={activeSection === 'dashboard' ? 'page' : undefined}
-              title="Dashboard tổng hợp số liệu"
-              className={`w-full flex items-center ${
-                compact ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
-              } rounded-lg text-sm font-bold transition-colors cursor-pointer ${
-                activeSection === 'dashboard'
-                  ? 'bg-[#DCEBFF] dark:bg-sky-950/60 text-[#083578] dark:text-sky-200 border border-[#93BCEB] dark:border-sky-800'
-                  : 'text-[#0F172A] dark:text-slate-300 hover:bg-[#EEF4FB] dark:hover:bg-slate-800'
-              }`}
-            >
-              <BarChart3
-                className={`w-4 h-4 shrink-0 ${
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('dashboard');
+                  setMobileSidebarOpen(false);
+                }}
+                aria-current={activeSection === 'dashboard' ? 'page' : undefined}
+                title="Dashboard tổng hợp số liệu"
+                className={`w-full flex items-center ${
+                  compact ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
+                } rounded-lg text-sm font-bold transition-colors cursor-pointer ${
                   activeSection === 'dashboard'
-                    ? 'text-[#0D4EA6] dark:text-sky-400'
-                    : 'text-[#0D4EA6] dark:text-sky-400'
+                    ? 'bg-[#DCEBFF] dark:bg-sky-950/60 text-[#083578] dark:text-sky-200 border border-[#93BCEB] dark:border-sky-800'
+                    : 'text-[#0F172A] dark:text-slate-300 hover:bg-[#EEF4FB] dark:hover:bg-slate-800'
                 }`}
-              />
-              {!compact && <span className="truncate">Dashboard số liệu</span>}
-            </button>
+              >
+                <BarChart3 className="w-4 h-4 text-[#0D4EA6] dark:text-sky-400 shrink-0" />
+                {!compact && <span className="truncate">Dashboard số liệu</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setReconciliationMounted(true);
+                  setActiveSection('reconciliation');
+                  setMobileSidebarOpen(false);
+                }}
+                aria-current={activeSection === 'reconciliation' ? 'page' : undefined}
+                title="Đối soát X-quang (GS01 ↔ Sổ X-quang)"
+                className={`w-full flex items-center ${
+                  compact ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
+                } rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                  activeSection === 'reconciliation'
+                    ? 'bg-[#DCEBFF] dark:bg-sky-950/60 text-[#083578] dark:text-sky-200 border border-[#93BCEB] dark:border-sky-800'
+                    : 'text-[#0F172A] dark:text-slate-300 hover:bg-[#EEF4FB] dark:hover:bg-slate-800'
+                }`}
+              >
+                <FileCheck2 className="w-4 h-4 text-[#0D4EA6] dark:text-sky-400 shrink-0" />
+                {!compact && <span className="truncate">Đối soát X-quang</span>}
+              </button>
+            </div>
           </div>
 
           {/* Group 3: Operations & View */}
@@ -1893,8 +1913,8 @@ export default function App() {
                   <span className="truncate">
                     {activeSection === 'relax'
                       ? 'Giải trí'
-                      : activeSection === 'dashboard'
-                      ? 'Thống kê & Báo cáo'
+                      : activeSection === 'dashboard' || activeSection === 'reconciliation'
+                      ? 'Thống kê & Đối soát'
                       : 'Quản lý lịch giờ chụp'}
                   </span>
                   <span aria-hidden="true">/</span>
@@ -1903,6 +1923,8 @@ export default function App() {
                       ? 'Thư giãn | Relax'
                       : activeSection === 'dashboard'
                       ? 'Dashboard số liệu'
+                      : activeSection === 'reconciliation'
+                      ? 'Đối soát X-quang'
                       : activeMachineConfig.name}
                   </span>
                 </div>
@@ -1911,6 +1933,8 @@ export default function App() {
                     ? 'Menu Thư giãn – Relax & Play'
                     : activeSection === 'dashboard'
                     ? 'Dashboard Tổng hợp Số liệu'
+                    : activeSection === 'reconciliation'
+                    ? 'Đối soát & Kiểm tra Dịch vụ X-quang'
                     : 'Hệ thống Điều phối Lịch Chụp X-quang'}
                 </h1>
               </div>
@@ -2032,6 +2056,11 @@ export default function App() {
                 }}
                 onNotify={pushToast}
               />
+            </div>
+          )}
+          {!isInviteGuestMode && (reconciliationMounted || activeSection === 'reconciliation') && (
+            <div className={activeSection === 'reconciliation' ? 'no-print block' : 'no-print hidden'}>
+              <XRayReconciliation onNotify={pushToast} />
             </div>
           )}
           {!isInviteGuestMode && activeSection === 'schedule' && (
