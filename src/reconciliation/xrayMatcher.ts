@@ -34,6 +34,23 @@ function tokenOverlapScore(a: string, b: string): number {
   return hits / Math.max(tokensA.size, tokensB.size);
 }
 
+function serviceDescriptionScore(gsDvkt: string, bookDvkt: string): number {
+  const na = normalizeText(gsDvkt);
+  const nb = normalizeText(bookDvkt);
+  if (!na || !nb) return 0;
+  const tokensA = new Set(na.split(' ').filter((t) => t.length >= 2));
+  const tokensB = new Set(nb.split(' ').filter((t) => t.length >= 2));
+  if (tokensA.size === 0 || tokensB.size === 0) return 0;
+  let hits = 0;
+  tokensA.forEach((t) => {
+    if (tokensB.has(t)) hits += 1;
+  });
+  const maxRatio = hits / Math.max(tokensA.size, tokensB.size);
+  const minRatio = hits / Math.min(tokensA.size, tokensB.size);
+  // Short Sổ X-quang descriptions (e.g. "Ngực thẳng") inside verbose GS01 titles shouldn't be penalized
+  return Math.max(maxRatio, minRatio * 0.85);
+}
+
 function stripLeadingZeros(code: string): string {
   const stripped = code.replace(/^0+/, '');
   return stripped || code;
@@ -84,7 +101,7 @@ function scoreGsToBookCandidate(
   }
 
   // Service description overlap when book also records DVKT / body region
-  const textOverlap = tokenOverlapScore(gs.tenDvkt, book.tenDvkt);
+  const textOverlap = serviceDescriptionScore(gs.tenDvkt, book.tenDvkt);
   if (book.tenDvkt) {
     if (textOverlap >= 0.5) {
       score += 25;
@@ -149,47 +166,11 @@ export function matchGS01WithXRayBook(
   >();
   const usedBookIndices = new Set<number>();
 
-  gsGroups.forEach((gsIndices, codeKey) => {
-    const firstGs = gsXRayRows[gsIndices[0]];
-    if (!firstGs.maKcbNorm) {
-      gsIndices.forEach((gi) => {
-        matchedBookForGs.set(gi, {
-          bookIdx: null,
-          status: 'unmatched',
-          confidence: 0,
-          reason: 'GS01 thiếu Mã KCB',
-        });
-      });
-      return;
-    }
-
-    let exactCodeMatch = true;
-    let candidateBookIndices = (bookByCode.get(codeKey) || []).filter(
-      (bi) => !usedBookIndices.has(bi)
-    );
-    if (candidateBookIndices.length === 0) {
-      const stripped = stripLeadingZeros(codeKey);
-      const fallbackList = (bookByStrippedCode.get(stripped) || []).filter(
-        (bi) => !usedBookIndices.has(bi)
-      );
-      if (fallbackList.length > 0) {
-        exactCodeMatch = false;
-        candidateBookIndices = fallbackList;
-      }
-    }
-
-    if (candidateBookIndices.length === 0) {
-      gsIndices.forEach((gi) => {
-        matchedBookForGs.set(gi, {
-          bookIdx: null,
-          status: 'unmatched',
-          confidence: 0,
-          reason: 'Không tìm thấy Mã lượt khám tương ứng trong sổ X-quang',
-        });
-      });
-      return;
-    }
-
+  const matchGroupWithCandidates = (
+    gsIndices: number[],
+    candidateBookIndices: number[],
+    exactCodeMatch: boolean
+  ) => {
     // Simple 1-to-1 patient shot
     if (gsIndices.length === 1 && candidateBookIndices.length === 1) {
       const gi = gsIndices[0];
@@ -283,7 +264,53 @@ export function matchGS01WithXRayBook(
         reason: noteParts.join(' · '),
       });
     }
+  };
+
+  // Pass 1: Prioritize exact code matches so stripped-zero codes cannot steal exact entries
+  const deferredGroups: Array<{ codeKey: string; gsIndices: number[] }> = [];
+  gsGroups.forEach((gsIndices, codeKey) => {
+    const firstGs = gsXRayRows[gsIndices[0]];
+    if (!firstGs.maKcbNorm) {
+      gsIndices.forEach((gi) => {
+        matchedBookForGs.set(gi, {
+          bookIdx: null,
+          status: 'unmatched',
+          confidence: 0,
+          reason: 'GS01 thiếu Mã KCB',
+        });
+      });
+      return;
+    }
+
+    const exactCandidates = (bookByCode.get(codeKey) || []).filter(
+      (bi) => !usedBookIndices.has(bi)
+    );
+    if (exactCandidates.length > 0) {
+      matchGroupWithCandidates(gsIndices, exactCandidates, true);
+    } else {
+      deferredGroups.push({ codeKey, gsIndices });
+    }
   });
+
+  // Pass 2: Leading-zero fallback for remaining GS01 groups without exact code match
+  for (const { codeKey, gsIndices } of deferredGroups) {
+    const stripped = stripLeadingZeros(codeKey);
+    const fallbackCandidates = (bookByStrippedCode.get(stripped) || []).filter(
+      (bi) => !usedBookIndices.has(bi)
+    );
+    if (fallbackCandidates.length === 0) {
+      gsIndices.forEach((gi) => {
+        matchedBookForGs.set(gi, {
+          bookIdx: null,
+          status: 'unmatched',
+          confidence: 0,
+          reason: 'Không tìm thấy Mã lượt khám tương ứng trong sổ X-quang',
+        });
+      });
+      continue;
+    }
+    matchGroupWithCandidates(gsIndices, fallbackCandidates, false);
+  }
 
   // Assemble reconciled records (Patient & Machine from Sổ X-quang; clinical fields from GS01)
   const reconciled: ReconciledXRayRecord[] = gsXRayRows.map((gs, idx) => {
@@ -363,6 +390,8 @@ export function matchGS01WithXRayBook(
         mayThucHien: book.mayThucHien || '—',
         tenDvkt: book.tenDvkt || '—',
         thoiGianChupText: book.thoiGianChupText || '—',
+        thoiGianChupMs: book.thoiGianChupMs,
+        thoiGianKetThucMs: book.thoiGianKetThucMs,
         reason: book.maLuotKhamNorm
           ? 'Không tìm thấy dịch vụ chụp X-quang tương ứng trên GS01'
           : 'Thiếu Mã lượt khám trong sổ X-quang',

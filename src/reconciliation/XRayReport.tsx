@@ -22,8 +22,8 @@ const REPORT_EXPORTS: Array<{
   },
   {
     kind: 'errors',
-    title: 'Danh sách các lỗi (Lỗi 1, 2, 3, 5)',
-    desc: 'Chi tiết toàn bộ lỗi thời gian < 3 phút, trùng BĐ cùng máy, trùng giờ KT và giao Siêu âm.',
+    title: 'Danh sách các lỗi theo bộ lọc đang áp dụng',
+    desc: 'Chi tiết toàn bộ lỗi thời gian và cảnh báo tùy chỉnh theo tổ hợp dấu hiệu đã thiết lập.',
   },
   {
     kind: 'ultrasound',
@@ -33,7 +33,7 @@ const REPORT_EXPORTS: Array<{
   {
     kind: 'proposals',
     title: 'Danh sách đề xuất khắc phục',
-    desc: 'Khoảng thời gian đề xuất phân tích không xung đột kèm đánh dấu ca cần xác minh 3 phút.',
+    desc: 'Khoảng thời gian đề xuất phân tích không xung đột kèm đánh dấu ca cần xác minh thời lượng.',
   },
   {
     kind: 'unmatched',
@@ -43,7 +43,7 @@ const REPORT_EXPORTS: Array<{
   {
     kind: 'summary',
     title: 'Báo cáo tổng hợp',
-    desc: 'Bảng chỉ số tổng kết số liệu lọc, kết quả ghép cặp, thống kê lỗi và máy chụp.',
+    desc: 'Bảng chỉ số tổng kết số liệu lọc, kết quả ghép cặp, thống kê theo từng loại cảnh báo và máy chụp.',
   },
 ];
 
@@ -54,6 +54,7 @@ export const XRayReport: React.FC<XRayReportProps> = ({
   onNotify,
 }) => {
   const s = result.summary;
+  const activeRuleCount = s.ruleStats?.filter((r) => r.enabled).length ?? 4;
 
   const handleExport = (kind: ReconciliationReportKind) => {
     try {
@@ -102,7 +103,7 @@ export const XRayReport: React.FC<XRayReportProps> = ({
 
         <div className="bg-white dark:bg-slate-900 border border-[#C7D6E8] dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs font-bold text-[#475569] dark:text-slate-400">
-            Lỗi phát hiện (Lỗi 1, 2, 3, 5)
+            Lỗi phát hiện ({activeRuleCount} loại cảnh báo)
           </div>
           <div
             className={`font-mono text-2xl font-extrabold tabular-nums mt-1.5 ${
@@ -126,7 +127,7 @@ export const XRayReport: React.FC<XRayReportProps> = ({
             {s.proposalCount}
           </div>
           <div className="text-xs text-[#475569] dark:text-slate-400 mt-2 font-mono tabular-nums">
-            Giả định 3p cần xác minh: {s.assumedDurationProposalCount} ca
+            Giả định {s.minDurationMinutes}p cần xác minh: {s.assumedDurationProposalCount} ca
           </div>
         </div>
       </section>

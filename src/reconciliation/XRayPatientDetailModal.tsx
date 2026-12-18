@@ -22,6 +22,7 @@ interface XRayPatientDetailModalProps {
   proposal: CorrectionProposal | null;
   patientUltrasounds: ParsedGS01Row[];
   relatedRecordsMap: Record<string, ReconciledXRayRecord>;
+  minDurationMinutes: number;
   onSelectRecord: (recordId: string) => void;
   onClose: () => void;
 }
@@ -31,6 +32,7 @@ export const XRayPatientDetailModal: React.FC<XRayPatientDetailModalProps> = ({
   proposal,
   patientUltrasounds,
   relatedRecordsMap,
+  minDurationMinutes,
   onSelectRecord,
   onClose,
 }) => {
@@ -137,7 +139,7 @@ export const XRayPatientDetailModal: React.FC<XRayPatientDetailModalProps> = ({
               </div>
               <div
                 className={`font-mono text-base font-extrabold tabular-nums mt-1 ${
-                  record.durationMinutes !== null && record.durationMinutes < 3
+                  record.durationMinutes !== null && record.durationMinutes < minDurationMinutes
                     ? 'text-red-700 dark:text-red-400'
                     : 'text-[#083578] dark:text-sky-300'
                 }`}
@@ -165,7 +167,7 @@ export const XRayPatientDetailModal: React.FC<XRayPatientDetailModalProps> = ({
               <div className="text-[11px] font-mono text-[#475569] dark:text-slate-400 mt-1">
                 {hasErrors
                   ? record.errors.map((e) => e.codeLabel).join(', ')
-                  : 'Đạt ngưỡng ≥ 3 phút & không xung đột'}
+                  : `Đạt ngưỡng ≥ ${minDurationMinutes} phút & không xung đột`}
               </div>
             </div>
           </div>
@@ -291,7 +293,13 @@ export const XRayPatientDetailModal: React.FC<XRayPatientDetailModalProps> = ({
                         <td className="py-2.5 px-3 whitespace-nowrap font-bold">
                           <span className="inline-flex items-center gap-1 text-red-700 dark:text-red-400">
                             <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-                            <span>{err.severity === 'critical' ? 'Nghiêm trọng' : 'Cao'}</span>
+                            <span>
+                              {err.severity === 'critical'
+                                ? 'Nghiêm trọng'
+                                : err.severity === 'high'
+                                ? 'Cao'
+                                : 'Trung bình'}
+                            </span>
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-[#0F172A] dark:text-slate-200 leading-relaxed">

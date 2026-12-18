@@ -60,6 +60,53 @@ export function formatDurationMinutes(minutes: number | null): string {
   return `${rounded} phút`;
 }
 
+export function getTodayKeyVN(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function buildValidatedLocalMs(
+  year: number,
+  month: number,
+  day: number,
+  hh: number,
+  mm: number,
+  ss: number
+): number | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    !Number.isInteger(hh) ||
+    !Number.isInteger(mm) ||
+    !Number.isInteger(ss)
+  ) {
+    return null;
+  }
+  if (year < 1900 || year > 2100) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+
+  const d = new Date(year, month - 1, day, hh, mm, ss);
+  if (
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day
+  ) {
+    return null;
+  }
+  return d.getTime();
+}
+
 export function parseExcelDateTime(val: unknown): { ms: number | null; display: string } {
   if (val === null || val === undefined) return { ms: null, display: '' };
 
@@ -80,16 +127,29 @@ export function parseExcelDateTime(val: unknown): { ms: number | null; display: 
     if (val > 25000 && val < 90000) {
       const parsed = XLSX.SSF.parse_date_code(val);
       if (parsed && parsed.y && parsed.m && parsed.d) {
-        const ms = new Date(
+        const ms = buildValidatedLocalMs(
           parsed.y,
-          parsed.m - 1,
+          parsed.m,
           parsed.d,
           parsed.H || 0,
           parsed.M || 0,
           Math.floor(parsed.S || 0)
-        ).getTime();
-        return { ms, display: formatDateTimeVN(ms) };
+        );
+        if (ms !== null) {
+          return { ms, display: formatDateTimeVN(ms) };
+        }
       }
+    }
+    // Excel time-only fraction (0 <= val < 1): render HH:MM:SS cleanly without a calendar date
+    if (val >= 0 && val < 1) {
+      const totalSec = Math.round(val * 86_400) % 86_400;
+      const hh = Math.floor(totalSec / 3600);
+      const mm = Math.floor((totalSec % 3600) / 60);
+      const ss = totalSec % 60;
+      return {
+        ms: null,
+        display: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
+      };
     }
     return { ms: null, display: String(val) };
   }
@@ -109,10 +169,11 @@ export function parseExcelDateTime(val: unknown): { ms: number | null; display: 
     const hh = Number(m[4]);
     const mm = Number(m[5]);
     const ss = Number(m[6] || 0);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hh <= 23 && mm <= 59) {
-      const ms = new Date(year, month - 1, day, hh, mm, ss).getTime();
+    const ms = buildValidatedLocalMs(year, month, day, hh, mm, ss);
+    if (ms !== null) {
       return { ms, display: formatDateTimeVN(ms) };
     }
+    return { ms: null, display: raw };
   }
 
   // HH:mm[:ss] dd/MM/yyyy
@@ -127,10 +188,11 @@ export function parseExcelDateTime(val: unknown): { ms: number | null; display: 
     const month = Number(m[5]);
     let year = Number(m[6]);
     if (year < 100) year += 2000;
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hh <= 23 && mm <= 59) {
-      const ms = new Date(year, month - 1, day, hh, mm, ss).getTime();
+    const ms = buildValidatedLocalMs(year, month, day, hh, mm, ss);
+    if (ms !== null) {
       return { ms, display: formatDateTimeVN(ms) };
     }
+    return { ms: null, display: raw };
   }
 
   // yyyy-MM-dd[T ]HH:mm[:ss]
@@ -144,8 +206,11 @@ export function parseExcelDateTime(val: unknown): { ms: number | null; display: 
     const hh = Number(m[4]);
     const mm = Number(m[5]);
     const ss = Number(m[6] || 0);
-    const ms = new Date(year, month - 1, day, hh, mm, ss).getTime();
-    return { ms, display: formatDateTimeVN(ms) };
+    const ms = buildValidatedLocalMs(year, month, day, hh, mm, ss);
+    if (ms !== null) {
+      return { ms, display: formatDateTimeVN(ms) };
+    }
+    return { ms: null, display: raw };
   }
 
   // Date-only dd/MM/yyyy
@@ -155,17 +220,30 @@ export function parseExcelDateTime(val: unknown): { ms: number | null; display: 
     const month = Number(m[2]);
     let year = Number(m[3]);
     if (year < 100) year += 2000;
-    const ms = new Date(year, month - 1, day, 0, 0, 0).getTime();
-    return {
-      ms,
-      display: `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`,
-    };
+    const ms = buildValidatedLocalMs(year, month, day, 0, 0, 0);
+    if (ms !== null) {
+      return {
+        ms,
+        display: `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`,
+      };
+    }
+    return { ms: null, display: raw };
   }
 
-  // Fallback native ISO parse
-  const nativeParsed = Date.parse(raw);
-  if (!Number.isNaN(nativeParsed)) {
-    return { ms: nativeParsed, display: formatDateTimeVN(nativeParsed) };
+  // ISO yyyy-MM-dd fallback (avoid locale-dependent MM/DD/YYYY native Date.parse)
+  m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const ms = buildValidatedLocalMs(year, month, day, 0, 0, 0);
+    if (ms !== null) {
+      return {
+        ms,
+        display: `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`,
+      };
+    }
+    return { ms: null, display: raw };
   }
 
   return { ms: null, display: raw };
@@ -443,7 +521,7 @@ const ULTRASOUND_KEYWORDS = [
   'ultrasound',
 ];
 
-const NON_XRAY_EXCLUSION_KEYWORDS = [
+const STRICT_MODALITY_EXCLUSIONS = [
   'sieu am',
   'doppler',
   'xet nghiem',
@@ -465,6 +543,9 @@ const NON_XRAY_EXCLUSION_KEYWORDS = [
   'dexa',
   'giai phau benh',
   'te bao hoc',
+];
+
+const GENERAL_CARE_EXCLUSIONS = [
   'kham benh',
   'giuong benh',
   'thu thuat',
@@ -508,14 +589,19 @@ export function classifyGs01Service(serviceNameRaw: string): ServiceCategory {
     return 'ultrasound';
   }
 
-  // Strictly exclude non-X-ray modalities/labs before checking X-ray keywords
-  if (NON_XRAY_EXCLUSION_KEYWORDS.some((kw) => norm.includes(kw))) {
+  // Strictly exclude distinct non-X-ray modalities/labs before checking X-ray keywords
+  if (STRICT_MODALITY_EXCLUSIONS.some((kw) => norm.includes(kw))) {
     return 'other';
   }
 
-  // Explicit X-ray patterns (x-quang, xquang, chup xq, etc.)
+  // Explicit X-ray patterns (including contrast X-ray like "Chụp X-quang ... có tiêm thuốc cản quang")
   if (XRAY_POSITIVE_KEYWORDS.some((kw) => norm.includes(kw))) {
     return 'xray';
+  }
+
+  // Exclude general care/injection/surgery services that do not mention X-ray
+  if (GENERAL_CARE_EXCLUSIONS.some((kw) => norm.includes(kw))) {
+    return 'other';
   }
 
   // Regex edge case for standalone tokens like "XQ", "X.Q", "DR", "CR" when accompanied by "chup"

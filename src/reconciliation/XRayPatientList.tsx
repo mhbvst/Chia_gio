@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Columns3, HelpCircle, Search } from 'lucide-react';
 import { MatchStatus, ReconciledXRayRecord, UnmatchedBookEntry } from './types';
+import { matchesSearchQueryWithTime } from './timeFilter';
 
 interface XRayPatientListProps {
   records: ReconciledXRayRecord[];
@@ -185,6 +186,18 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
 
   const isUnmatchedBookTab = statusFilter === 'unmatched_book';
 
+  const statusCounts = useMemo(() => {
+    let matchedCertain = 0;
+    let needsVerification = 0;
+    let unmatched = 0;
+    for (const r of records) {
+      if (r.matchStatus === 'matched_certain') matchedCertain += 1;
+      else if (r.matchStatus === 'needs_verification') needsVerification += 1;
+      else unmatched += 1;
+    }
+    return { matchedCertain, needsVerification, unmatched };
+  }, [records]);
+
   const visibleGs01Columns = useMemo(
     () => GS01_COLUMNS.filter((c) => gs01ColVisibility[c.key]),
     [gs01ColVisibility]
@@ -235,14 +248,19 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
 
   const filteredRecords = useMemo(() => {
     if (isUnmatchedBookTab) return [];
-    const q = searchQuery.trim().toLowerCase();
     return records.filter((r) => {
       if (statusFilter !== 'ALL' && r.matchStatus !== statusFilter) return false;
       if (machineFilter !== 'ALL' && r.mayThucHien !== machineFilter) return false;
       if (onlyWithErrors && r.errors.length === 0) return false;
-      if (q) {
-        const hay = `${r.hoTen} ${r.maKcb} ${r.tenDvkt} ${r.bacSi} ${r.nguoiThucHien} ${r.mayThucHien}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (
+        !matchesSearchQueryWithTime({
+          query: searchQuery,
+          haystack: `${r.hoTen} ${r.maKcb} ${r.tenDvkt} ${r.bacSi} ${r.nguoiThucHien} ${r.mayThucHien} ${r.ngayYlenhText} ${r.ngayThucHienYlText} ${r.ngayKetQuaText} ${r.startText} ${r.endText} ${r.durationText}`,
+          startMs: r.startMs,
+          endMs: r.endMs,
+        })
+      ) {
+        return false;
       }
       return true;
     });
@@ -250,7 +268,6 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
 
   const filteredUnmatchedBook = useMemo(() => {
     if (!isUnmatchedBookTab) return [];
-    const q = searchQuery.trim().toLowerCase();
     const machineNorm = machineFilter.trim().toLowerCase();
     return unmatchedBook.filter((b) => {
       if (machineFilter !== 'ALL') {
@@ -261,13 +278,56 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
           return false;
         }
       }
-      if (q) {
-        const hay = `${b.bookRowIndex} ${b.maLuotKham} ${b.hoTen} ${b.mayThucHien} ${b.tenDvkt} ${b.thoiGianChupText} ${b.reason}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (
+        !matchesSearchQueryWithTime({
+          query: searchQuery,
+          haystack: `${b.bookRowIndex} ${b.maLuotKham} ${b.hoTen} ${b.mayThucHien} ${b.tenDvkt} ${b.thoiGianChupText} ${b.reason}`,
+          startMs: b.thoiGianChupMs ?? null,
+          endMs: b.thoiGianKetThucMs ?? null,
+        })
+      ) {
+        return false;
       }
       return true;
     });
   }, [unmatchedBook, searchQuery, machineFilter, isUnmatchedBookTab]);
+
+  const [pageIndex, setPageIndex] = useState(0);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const PAGE_SIZE = 100;
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [searchQuery, statusFilter, machineFilter, onlyWithErrors, records, unmatchedBook]);
+
+  const activeRowsCount = isUnmatchedBookTab
+    ? filteredUnmatchedBook.length
+    : filteredRecords.length;
+  const shouldPaginate = !showAllRows && activeRowsCount > 150;
+  const totalPages = shouldPaginate ? Math.ceil(activeRowsCount / PAGE_SIZE) : 1;
+  const safePageIndex = Math.min(pageIndex, Math.max(0, totalPages - 1));
+
+  const displayedRecords = useMemo(
+    () =>
+      shouldPaginate
+        ? filteredRecords.slice(safePageIndex * PAGE_SIZE, (safePageIndex + 1) * PAGE_SIZE)
+        : filteredRecords,
+    [filteredRecords, shouldPaginate, safePageIndex]
+  );
+
+  const displayedUnmatchedBook = useMemo(
+    () =>
+      shouldPaginate
+        ? filteredUnmatchedBook.slice(safePageIndex * PAGE_SIZE, (safePageIndex + 1) * PAGE_SIZE)
+        : filteredUnmatchedBook,
+    [filteredUnmatchedBook, shouldPaginate, safePageIndex]
+  );
+
+  const hasActiveFilter =
+    Boolean(searchQuery.trim()) ||
+    statusFilter !== 'ALL' ||
+    machineFilter !== 'ALL' ||
+    onlyWithErrors;
 
   const activeVisibleCount = isUnmatchedBookTab
     ? visibleBookColumns.length
@@ -502,8 +562,8 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
                 isUnmatchedBookTab
-                  ? 'Tìm theo Mã lượt khám, Họ tên, DVKT, Máy, Dòng Excel...'
-                  : 'Tìm theo Họ tên, Mã KCB, Tên DVKT, Bác sĩ, Máy...'
+                  ? 'Tìm theo Mã lượt khám, Họ tên, DVKT, Máy, Giờ (07:30-08:00)...'
+                  : 'Tìm theo Họ tên, Mã KCB, DVKT, Máy, Giờ (07:45, 07:30-08:00)...'
               }
               className="w-full h-9 pl-9 pr-3 text-xs rounded-lg border border-[#B6CBE3] dark:border-slate-700 bg-white dark:bg-slate-950 text-[#0F172A] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0D4EA6]/30"
             />
@@ -520,15 +580,15 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
                   { id: 'ALL', label: `Tất cả (${records.length})` },
                   {
                     id: 'matched_certain',
-                    label: `Đã đối chiếu (${records.filter((r) => r.matchStatus === 'matched_certain').length})`,
+                    label: `Đã đối chiếu (${statusCounts.matchedCertain})`,
                   },
                   {
                     id: 'needs_verification',
-                    label: `Cần xác minh (${records.filter((r) => r.matchStatus === 'needs_verification').length})`,
+                    label: `Cần xác minh (${statusCounts.needsVerification})`,
                   },
                   {
                     id: 'unmatched',
-                    label: `Chưa đối chiếu (${records.filter((r) => r.matchStatus === 'unmatched').length})`,
+                    label: `Chưa đối chiếu (${statusCounts.unmatched})`,
                   },
                   {
                     id: 'unmatched_book',
@@ -710,18 +770,71 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
           </div>
         </div>
 
-        <div className="text-xs text-[#475569] dark:text-slate-400">
-          {isUnmatchedBookTab ? (
-            <>
-              Hiển thị <strong className="font-mono tabular-nums">{filteredUnmatchedBook.length}</strong> /{' '}
-              <strong className="font-mono tabular-nums">{unmatchedBook.length}</strong> bản ghi trong Sổ X-quang chưa khớp dịch vụ X-quang trên GS01.
-            </>
-          ) : (
-            <>
-              Hiển thị <strong className="font-mono tabular-nums">{filteredRecords.length}</strong> /{' '}
-              <strong className="font-mono tabular-nums">{records.length}</strong> bản ghi dịch vụ X-quang lọc từ GS01.
-            </>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569] dark:text-slate-400">
+          <div>
+            {isUnmatchedBookTab ? (
+              <>
+                Hiển thị <strong className="font-mono tabular-nums">{filteredUnmatchedBook.length}</strong> /{' '}
+                <strong className="font-mono tabular-nums">{unmatchedBook.length}</strong> bản ghi trong Sổ X-quang chưa khớp dịch vụ X-quang trên GS01.
+              </>
+            ) : (
+              <>
+                Hiển thị <strong className="font-mono tabular-nums">{filteredRecords.length}</strong> /{' '}
+                <strong className="font-mono tabular-nums">{records.length}</strong> bản ghi dịch vụ X-quang lọc từ GS01.
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setStatusFilter('ALL');
+                  setMachineFilter('ALL');
+                  setOnlyWithErrors(false);
+                }}
+                className="px-2.5 py-1 text-xs font-bold rounded-md border border-[#B6CBE3] dark:border-slate-700 bg-[#EEF4FB] dark:bg-slate-800 text-[#083578] dark:text-sky-300 hover:bg-[#DCEBFF] dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                Xóa bộ lọc
+              </button>
+            )}
+            {(activeRowsCount > 150) && (
+              <div className="inline-flex items-center gap-1.5">
+                {shouldPaginate && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={safePageIndex === 0}
+                      onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                      className="px-2 py-1 text-xs font-bold rounded-md border border-[#B6CBE3] dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer"
+                    >
+                      Trang trước
+                    </button>
+                    <span className="font-mono tabular-nums">
+                      Trang {safePageIndex + 1}/{totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePageIndex >= totalPages - 1}
+                      onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                      className="px-2 py-1 text-xs font-bold rounded-md border border-[#B6CBE3] dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer"
+                    >
+                      Trang sau
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAllRows((v) => !v)}
+                  className="px-2 py-1 text-xs font-bold rounded-md bg-[#EEF4FB] dark:bg-slate-800 text-[#083578] dark:text-sky-300 hover:bg-[#DCEBFF] dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                >
+                  {showAllRows ? `Phân trang (${PAGE_SIZE}/trang)` : `Xem tất cả (${activeRowsCount})`}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -762,7 +875,7 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredUnmatchedBook.map((b) => (
+                  displayedUnmatchedBook.map((b) => (
                     <tr key={`ub-${b.bookRowIndex}`} className="hover:bg-[#F4F8FF] dark:hover:bg-slate-800/50">
                       {visibleBookColumns.map((col) => renderBookCell(col.key, b))}
                     </tr>
@@ -799,7 +912,7 @@ export const XRayPatientList: React.FC<XRayPatientListProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredRecords.map((r) => {
+                  displayedRecords.map((r) => {
                     const hasErrors = r.errors.length > 0;
                     return (
                       <tr

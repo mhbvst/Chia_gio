@@ -91,8 +91,46 @@ export interface ParsedXRayBookRow {
 
 export type MatchStatus = 'matched_certain' | 'needs_verification' | 'unmatched';
 
-export type ErrorCode = 'ERR_1' | 'ERR_2' | 'ERR_3' | 'ERR_4' | 'ERR_5';
+export type BuiltinErrorCode = 'ERR_1' | 'ERR_2' | 'ERR_3' | 'ERR_4' | 'ERR_5';
+export type ErrorCode = string;
 export type ErrorSeverity = 'critical' | 'high' | 'medium';
+
+export type ErrorSignalKey =
+  | 'duration_under_min'
+  | 'duration_over_max'
+  | 'same_start_time'
+  | 'same_end_time'
+  | 'xray_interval_overlap'
+  | 'same_machine'
+  | 'same_patient_xray'
+  | 'ultrasound_overlap'
+  | 'missing_book_match';
+
+export interface CustomErrorRule {
+  id: string;
+  code: string;
+  codeLabel: string;
+  title: string;
+  severity: ErrorSeverity;
+  enabled: boolean;
+  signals: ErrorSignalKey[];
+}
+
+export interface ReconciliationValidationConfig {
+  minDurationMinutes: number;
+  maxDurationMinutes: number;
+  rules: CustomErrorRule[];
+}
+
+export interface RuleSummaryStat {
+  code: string;
+  codeLabel: string;
+  title: string;
+  severity: ErrorSeverity;
+  enabled: boolean;
+  signals: ErrorSignalKey[];
+  count: number;
+}
 
 export interface ReconciliationError {
   id: string;
@@ -205,6 +243,8 @@ export interface UnmatchedBookEntry {
   mayThucHien: string;
   tenDvkt: string;
   thoiGianChupText: string;
+  thoiGianChupMs?: number | null;
+  thoiGianKetThucMs?: number | null;
   reason: string;
 }
 
@@ -225,6 +265,10 @@ export interface ReconciliationSummary {
   err3Count: number;
   err4Count: number;
   err5Count: number;
+  minDurationMinutes: number;
+  maxDurationMinutes: number;
+  ruleCounts: Record<string, number>;
+  ruleStats: RuleSummaryStat[];
   proposalCount: number;
   assumedDurationProposalCount: number;
   machinesDetected: string[];

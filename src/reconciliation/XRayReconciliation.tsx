@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
   Wrench,
@@ -14,6 +15,7 @@ import {
   LoadedWorkbookFile,
   ReconciledXRayRecord,
   ReconciliationResult,
+  ReconciliationValidationConfig,
   XRayBookColumnMapping,
 } from './types';
 import {
@@ -22,13 +24,18 @@ import {
   parseExcelWorkbookFile,
   updateSheetHeaderRow,
 } from './xrayParser';
-import { runReconciliationPipeline } from './reconciliationEngine';
+import { loadValidationConfig, saveValidationConfig } from './errorRules';
+import {
+  recalculateReconciliationValidation,
+  runReconciliationPipeline,
+} from './reconciliationEngine';
 import { XRayUpload } from './XRayUpload';
 import { XRayPatientList } from './XRayPatientList';
 import { XRayErrorAnalysis } from './XRayErrorAnalysis';
 import { XRayCorrection } from './XRayCorrection';
 import { XRayReport } from './XRayReport';
 import { XRayPatientDetailModal } from './XRayPatientDetailModal';
+import { XRayRuleSettingsPanel } from './XRayRuleSettingsPanel';
 
 interface XRayReconciliationProps {
   onNotify: (type: 'info' | 'error' | 'success', message: string) => void;
@@ -46,8 +53,26 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
   const [gs01Error, setGs01Error] = useState<string | null>(null);
   const [bookError, setBookError] = useState<string | null>(null);
 
+  const [validationConfig, setValidationConfig] = useState<ReconciliationValidationConfig>(() =>
+    loadValidationConfig()
+  );
+  const [showHeaderSettings, setShowHeaderSettings] = useState(false);
+
   const [result, setResult] = useState<ReconciliationResult | null>(null);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+
+  const handleChangeValidationConfig = (next: ReconciliationValidationConfig) => {
+    setValidationConfig(next);
+    saveValidationConfig(next);
+    setResult((prev) => (prev ? recalculateReconciliationValidation(prev, next) : prev));
+  };
+
+  const handleSavedValidationConfig = (saved: ReconciliationValidationConfig) => {
+    onNotify(
+      'success',
+      `Đã lưu cài đặt thời gian (≥ ${saved.minDurationMinutes} phút) và ${saved.rules.filter((r) => r.enabled).length} loại cảnh báo lỗi.`
+    );
+  };
 
   const recordsById = useMemo(() => {
     const map: Record<string, ReconciledXRayRecord> = {};
@@ -157,6 +182,7 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
         bookFile,
         gs01Mapping,
         bookMapping,
+        validationConfig,
       });
       setResult(computed);
       setActiveTab('patients');
@@ -256,6 +282,21 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowHeaderSettings((v) => !v)}
+              className={`inline-flex items-center gap-1.5 h-9 px-3 text-xs font-bold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                showHeaderSettings
+                  ? 'border-[#0D4EA6] bg-[#0D4EA6] text-white'
+                  : 'border-[#B6CBE3] dark:border-slate-700 bg-[#EEF4FB] dark:bg-slate-800 text-[#083578] dark:text-sky-300 hover:bg-[#DCEBFF] dark:hover:bg-slate-700'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>
+                TG & Bộ lọc lỗi (≥ {validationConfig.minDurationMinutes}p ·{' '}
+                {validationConfig.rules.filter((r) => r.enabled).length} luật)
+              </span>
+            </button>
             {gs01File && bookFile && (
               <button
                 type="button"
@@ -317,6 +358,15 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
         </div>
       </section>
 
+      {showHeaderSettings && (
+        <XRayRuleSettingsPanel
+          config={validationConfig}
+          onChangeConfig={handleChangeValidationConfig}
+          onSaveSuccess={handleSavedValidationConfig}
+          onClose={() => setShowHeaderSettings(false)}
+        />
+      )}
+
       {/* Active Sub-View */}
       {activeTab === 'upload' && (
         <XRayUpload
@@ -356,6 +406,9 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
           errors={result.errors}
           records={result.xrayRecords}
           machines={result.summary.machinesDetected}
+          validationConfig={validationConfig}
+          onChangeValidationConfig={handleChangeValidationConfig}
+          onSaveValidationSuccess={handleSavedValidationConfig}
           onSelectPatient={(recordId) => setSelectedRecordId(recordId)}
         />
       )}
@@ -364,6 +417,7 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
         <XRayCorrection
           proposals={result.proposals}
           machines={result.summary.machinesDetected}
+          minDurationMinutes={validationConfig.minDurationMinutes}
           onSelectPatient={(recordId) => setSelectedRecordId(recordId)}
         />
       )}
@@ -382,6 +436,7 @@ export const XRayReconciliation: React.FC<XRayReconciliationProps> = ({ onNotify
         proposal={selectedProposal}
         patientUltrasounds={selectedPatientUltrasounds}
         relatedRecordsMap={recordsById}
+        minDurationMinutes={validationConfig.minDurationMinutes}
         onSelectRecord={(rid) => setSelectedRecordId(rid)}
         onClose={() => setSelectedRecordId(null)}
       />

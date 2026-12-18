@@ -2,16 +2,19 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, Search } from 'lucide-react';
 import { CorrectionProposal } from './types';
 import { formatDurationMinutes } from './xrayParser';
+import { matchesSearchQueryWithTime } from './timeFilter';
 
 interface XRayCorrectionProps {
   proposals: CorrectionProposal[];
   machines: string[];
+  minDurationMinutes: number;
   onSelectPatient: (recordId: string) => void;
 }
 
 export const XRayCorrection: React.FC<XRayCorrectionProps> = ({
   proposals,
   machines,
+  minDurationMinutes,
   onSelectPatient,
 }) => {
   const [machineFilter, setMachineFilter] = useState<string>('ALL');
@@ -19,13 +22,18 @@ export const XRayCorrection: React.FC<XRayCorrectionProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return proposals.filter((p) => {
       if (machineFilter !== 'ALL' && p.machine !== machineFilter) return false;
       if (onlyNeedsVerify && !p.needsVerification) return false;
-      if (q) {
-        const hay = `${p.patientName} ${p.maKcb} ${p.machine} ${p.tenDvkt} ${p.analyticalNote}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (
+        !matchesSearchQueryWithTime({
+          query: searchQuery,
+          haystack: `${p.patientName} ${p.maKcb} ${p.machine} ${p.tenDvkt} ${p.originalStartText} ${p.originalEndText} ${p.proposedStartText} ${p.proposedEndText} ${p.analyticalNote}`,
+          startMs: p.originalStartMs,
+          endMs: p.originalEndMs,
+        })
+      ) {
+        return false;
       }
       return true;
     });
@@ -44,8 +52,8 @@ export const XRayCorrection: React.FC<XRayCorrectionProps> = ({
             Phương án đề xuất chỉ phục vụ đối soát phân tích — Tuyệt đối không tự động sửa dữ liệu gốc
           </div>
           <p className="text-[#334155] dark:text-slate-300">
-            Mỗi phương án tìm khoảng thời gian gần nhất sau giờ thực hiện cũ, giữ nguyên thời lượng hợp lệ (≥ 3 phút) hoặc đánh dấu{' '}
-            <strong>Cần xác minh</strong> và dùng giả định phân tích 3 phút nếu thời lượng cũ &lt; 3 phút; đảm bảo không trùng bắt đầu trên cùng máy, không trùng kết thúc và không giao khoảng Siêu âm của cùng bệnh nhân (các ca lồng giờ nhưng khác BĐ/KT được phép).
+            Mỗi phương án tìm khoảng thời gian gần nhất sau giờ thực hiện cũ, giữ nguyên thời lượng hợp lệ (≥ {minDurationMinutes} phút) hoặc đánh dấu{' '}
+            <strong>Cần xác minh</strong> và dùng giả định phân tích {minDurationMinutes} phút nếu thời lượng cũ &lt; {minDurationMinutes} phút; đảm bảo tuân thủ các ràng buộc lỗi đang bật.
           </p>
         </div>
       </div>
@@ -91,7 +99,7 @@ export const XRayCorrection: React.FC<XRayCorrectionProps> = ({
         </div>
 
         <div className="text-xs font-mono tabular-nums text-[#334155] dark:text-slate-300">
-          Đạt ràng buộc: <strong>{verifiedPassCount}/{proposals.length}</strong> · Giả định 3p:{' '}
+          Đạt ràng buộc: <strong>{verifiedPassCount}/{proposals.length}</strong> · Giả định {minDurationMinutes}p:{' '}
           <strong>{assumedCount}</strong>
         </div>
       </div>

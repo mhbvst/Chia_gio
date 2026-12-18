@@ -287,6 +287,35 @@ export const XRayUpload: React.FC<XRayUploadProps> = ({
         </button>
       </div>
 
+      {(() => {
+        const missingFields: string[] = [];
+        if (gs01Sheet) {
+          if (gs01Mapping.maKcb === undefined) missingFields.push('GS01: Mã KCB');
+          if (gs01Mapping.tenDvkt === undefined) missingFields.push('GS01: Tên DVKT');
+          if (gs01Mapping.ngayThucHienYl === undefined) missingFields.push('GS01: Ngày thực hiện YL');
+          if (gs01Mapping.ngayKetQua === undefined) missingFields.push('GS01: Ngày kết quả');
+        }
+        if (bookSheet) {
+          if (bookMapping.maLuotKham === undefined) missingFields.push('Sổ XQ: Mã lượt khám');
+          if (bookMapping.mayThucHien === undefined) missingFields.push('Sổ XQ: Máy thực hiện');
+          if (bookMapping.hoTen === undefined) missingFields.push('Sổ XQ: Họ tên người bệnh');
+        }
+        if (missingFields.length === 0) return null;
+        return (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <strong>Cảnh báo ánh xạ cột bắt buộc:</strong> Hệ thống chưa nhận diện được cột{' '}
+              <span className="font-bold">{missingFields.join(', ')}</span>. Vui lòng chọn đúng{' '}
+              <em>Hàng tiêu đề</em> hoặc bấm <strong>Kiểm tra & ánh xạ lại cột</strong> để tránh sai lệch kết quả kiểm tra lỗi thời gian.
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Column Mapping Panel */}
       {showMappingEditor && (gs01Sheet || bookSheet) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

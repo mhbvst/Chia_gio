@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { ReconciliationResult } from './types';
-import { formatDateTimeVN, formatDurationMinutes } from './xrayParser';
+import { formatDateTimeVN, formatDurationMinutes, getTodayKeyVN } from './xrayParser';
 
 export type ReconciliationReportKind =
   | 'all'
@@ -192,25 +192,30 @@ function buildSummaryRows(
 ) {
   const s = result.summary;
   const generatedAt = formatDateTimeVN(Date.now());
+  const minDur = s.minDurationMinutes ?? 3;
+  const maxDur = s.maxDurationMinutes ?? 30;
+  const ruleRows = (s.ruleStats || []).map((rule) => ({
+    'Hạng mục': `${rule.codeLabel}: ${rule.title}`,
+    'Giá trị': rule.enabled ? rule.count : 'Đang tắt',
+    'Ghi chú': `Tổ hợp dấu hiệu: ${rule.signals.join(' + ')}`,
+  }));
+
   return [
     { 'Hạng mục': 'Thời điểm xuất báo cáo', 'Giá trị': generatedAt, 'Ghi chú': 'Xử lý trực tiếp trên trình duyệt' },
     { 'Hạng mục': 'File Sổ GS01', 'Giá trị': gs01FileName, 'Ghi chú': 'Dữ liệu nghiệp vụ chính' },
     { 'Hạng mục': 'File Sổ X-quang', 'Giá trị': bookFileName, 'Ghi chú': 'Nguồn tên BN & máy thực hiện' },
+    { 'Hạng mục': 'Ngưỡng thời gian tối thiểu ca chụp', 'Giá trị': `${minDur} phút`, 'Ghi chú': `Ngưỡng tối đa: ${maxDur} phút` },
     { 'Hạng mục': 'Tổng dòng dữ liệu GS01', 'Giá trị': s.gs01TotalDataRows, 'Ghi chú': '' },
     { 'Hạng mục': 'Dịch vụ X-quang lọc từ GS01', 'Giá trị': s.gs01XRayCount, 'Ghi chú': 'Đã loại trừ Siêu âm, Xét nghiệm, CT/MRI...' },
-    { 'Hạng mục': 'Dịch vụ Siêu âm lọc từ GS01', 'Giá trị': s.gs01UltrasoundCount, 'Ghi chú': 'Dùng kiểm tra giao thời gian (Lỗi 5)' },
+    { 'Hạng mục': 'Dịch vụ Siêu âm lọc từ GS01', 'Giá trị': s.gs01UltrasoundCount, 'Ghi chú': 'Dùng kiểm tra giao thời gian với Siêu âm' },
     { 'Hạng mục': 'Số bản ghi trong Sổ X-quang', 'Giá trị': s.xrayBookCount, 'Ghi chú': '' },
     { 'Hạng mục': 'Đối chiếu chắc chắn', 'Giá trị': s.matchedCertainCount, 'Ghi chú': '' },
     { 'Hạng mục': 'Ghép cần xác minh lại', 'Giá trị': s.needsVerificationCount, 'Ghi chú': 'Bao gồm ca nhiều lần chụp hoặc lệch giờ' },
     { 'Hạng mục': 'GS01 chưa tìm thấy trong Sổ X-quang', 'Giá trị': s.unmatchedGs01Count, 'Ghi chú': '' },
     { 'Hạng mục': 'Sổ X-quang chưa khớp GS01', 'Giá trị': s.unmatchedBookCount, 'Ghi chú': '' },
     { 'Hạng mục': 'Số bản ghi có ít nhất 1 lỗi', 'Giá trị': s.totalErrorRecords, 'Ghi chú': `Tổng ${s.totalErrorInstances} lượt lỗi` },
-    { 'Hạng mục': 'Lỗi 1 (< 3 phút)', 'Giá trị': s.err1Count, 'Ghi chú': 'Ngày kết quả - Ngày thực hiện YL < 3 phút' },
-    { 'Hạng mục': 'Lỗi 2 (Trùng BĐ & cùng máy)', 'Giá trị': s.err2Count, 'Ghi chú': '' },
-    { 'Hạng mục': 'Lỗi 3 (Trùng giờ kết thúc)', 'Giá trị': s.err3Count, 'Ghi chú': '' },
-    { 'Hạng mục': 'Lỗi 4 (Lồng giờ cùng máy - đã bỏ tính lỗi)', 'Giá trị': s.err4Count, 'Ghi chú': 'Không tính lỗi khi khác giờ bắt đầu cùng máy và khác giờ kết thúc' },
-    { 'Hạng mục': 'Lỗi 5 (Giao với Siêu âm cùng BN)', 'Giá trị': s.err5Count, 'Ghi chú': '' },
-    { 'Hạng mục': 'Số phương án đề xuất phân tích', 'Giá trị': s.proposalCount, 'Ghi chú': `${s.assumedDurationProposalCount} ca dùng giả định 3 phút (cần xác minh)` },
+    ...ruleRows,
+    { 'Hạng mục': 'Số phương án đề xuất phân tích', 'Giá trị': s.proposalCount, 'Ghi chú': `${s.assumedDurationProposalCount} ca dùng giả định ${minDur} phút (cần xác minh)` },
     { 'Hạng mục': 'Danh sách máy phát hiện', 'Giá trị': s.machinesDetected.join(', ') || 'Chưa có', 'Ghi chú': '' },
   ];
 }
@@ -223,7 +228,7 @@ export function exportReconciliationExcel(params: {
 }): { fileName: string } {
   const { kind, result, gs01FileName, bookFileName } = params;
   const wb = XLSX.utils.book_new();
-  const dateStamp = new Date().toISOString().slice(0, 10);
+  const dateStamp = getTodayKeyVN();
 
   const appendSummary = () => {
     const ws = buildWorksheetFromObjects(

@@ -930,7 +930,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   return (
                     <svg
                       viewBox={`0 0 ${svgW} ${svgH}`}
-                      className="w-full min-w-[520px] h-[220px] select-none"
+                      style={{ minWidth: `${svgW}px` }}
+                      className="w-full h-[220px] select-none"
                       role="img"
                       aria-label="Biểu đồ cột số ca chụp X-quang theo từng ngày"
                       onMouseLeave={() => setHoveredDayIdx(null)}
@@ -1320,7 +1321,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <tfoot>
                     <tr className="bg-[#DCEBFF]/70 dark:bg-sky-950/40 border-t border-[#93BCEB] dark:border-sky-800 text-[#083578] dark:text-sky-200 font-bold">
                       <td className="py-2.5 px-4 whitespace-nowrap">
-                        Tổng cộng ({analytics.dayCount} ngày)
+                        {onlyActiveDays && sortedTableRows.length < analytics.dayCount
+                          ? `Tổng cộng toàn kỳ (${analytics.dayCount} ngày)`
+                          : `Tổng cộng (${analytics.dayCount} ngày)`}
                       </td>
                       {scopedMachines.map((m) => (
                         <td key={m.key} className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">

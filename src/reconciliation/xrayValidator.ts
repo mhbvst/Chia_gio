@@ -1,10 +1,16 @@
 import {
-  ErrorCode,
+  CustomErrorRule,
+  ErrorSignalKey,
   ParsedGS01Row,
   ReconciledXRayRecord,
   ReconciliationError,
+  ReconciliationValidationConfig,
   UltrasoundOverlapDetail,
 } from './types';
+import {
+  DEFAULT_VALIDATION_CONFIG,
+  PEER_XRAY_SIGNAL_KEYS,
+} from './errorRules';
 import { formatDateTimeVN, formatDurationMinutes } from './xrayParser';
 
 function normalizeInterval(
@@ -33,7 +39,6 @@ function intervalsOverlap(
   const s2 = Math.min(bStart, bEnd);
   const e2 = Math.max(bStart, bEnd);
 
-  // Zero-duration point overlap
   if (s1 === e1 && s2 === e2) {
     return { overlaps: s1 === s2, overlapMinutes: 0 };
   }
@@ -57,11 +62,21 @@ function intervalsOverlap(
   return { overlaps: false, overlapMinutes: 0 };
 }
 
+interface IntervalEntry {
+  record: ReconciledXRayRecord;
+  start: number;
+  end: number;
+}
+
 export function validateReconciledRecords(
   records: ReconciledXRayRecord[],
-  ultrasoundRecords: ParsedGS01Row[]
+  ultrasoundRecords: ParsedGS01Row[],
+  config: ReconciliationValidationConfig = DEFAULT_VALIDATION_CONFIG
 ): ReconciliationError[] {
   const allErrors: ReconciliationError[] = [];
+  const minDurationMs = config.minDurationMinutes * 60_000;
+  const maxDurationMs = config.maxDurationMinutes * 60_000;
+  const activeRules = config.rules.filter((r) => r.enabled && r.signals.length > 0);
 
   // Reset prior errors/overlaps cleanly
   for (const r of records) {
@@ -69,24 +84,44 @@ export function validateReconciledRecords(
     r.ultrasoundOverlaps = [];
   }
 
-  // Group indices for Error 2 (same start + same machine) and Error 3 (same end)
-  const byMachineStart = new Map<string, ReconciledXRayRecord[]>();
+  // Build fast indexes for pairwise and ultrasound checks
+  const byStartTime = new Map<number, ReconciledXRayRecord[]>();
   const byEndTime = new Map<number, ReconciledXRayRecord[]>();
+  const byMachine = new Map<string, ReconciledXRayRecord[]>();
+  const byPatientCode = new Map<string, ReconciledXRayRecord[]>();
+  const normIntervalById = new Map<string, { start: number; end: number }>();
+  const sortedIntervals: IntervalEntry[] = [];
   const usByPatient = new Map<string, ParsedGS01Row[]>();
 
   for (const r of records) {
-    if (r.startMs !== null && r.mayNorm) {
-      const k = `${r.mayNorm}::${r.startMs}`;
-      const list = byMachineStart.get(k) || [];
+    if (r.startMs !== null) {
+      const list = byStartTime.get(r.startMs) || [];
       list.push(r);
-      byMachineStart.set(k, list);
+      byStartTime.set(r.startMs, list);
     }
     if (r.endMs !== null) {
       const list = byEndTime.get(r.endMs) || [];
       list.push(r);
       byEndTime.set(r.endMs, list);
     }
+    if (r.mayNorm) {
+      const list = byMachine.get(r.mayNorm) || [];
+      list.push(r);
+      byMachine.set(r.mayNorm, list);
+    }
+    if (r.maKcbNorm) {
+      const list = byPatientCode.get(r.maKcbNorm) || [];
+      list.push(r);
+      byPatientCode.set(r.maKcbNorm, list);
+    }
+    const normInt = normalizeInterval(r.startMs, r.endMs);
+    if (normInt) {
+      normIntervalById.set(r.id, normInt);
+      sortedIntervals.push({ record: r, start: normInt.start, end: normInt.end });
+    }
   }
+
+  sortedIntervals.sort((a, b) => a.start - b.start || a.end - b.end);
 
   for (const us of ultrasoundRecords) {
     if (!us.maKcbNorm) continue;
@@ -95,181 +130,269 @@ export function validateReconciledRecords(
     usByPatient.set(us.maKcbNorm, list);
   }
 
-  const pushError = (rec: ReconciledXRayRecord, err: Omit<ReconciliationError, 'id'>) => {
-    const fullErr: ReconciliationError = {
-      ...err,
-      id: `${err.code}-${rec.id}-${rec.errors.length + 1}`,
+  // Precompute ultrasound overlaps on each record (used both by rules and detail modal)
+  for (const r of records) {
+    const xrayNormInt = normIntervalById.get(r.id);
+    if (!xrayNormInt || !r.maKcbNorm) continue;
+    const patientUs = usByPatient.get(r.maKcbNorm) || [];
+    const overlaps: UltrasoundOverlapDetail[] = [];
+
+    for (const us of patientUs) {
+      const usNormInt = normalizeInterval(us.ngayThucHienYlMs, us.ngayKetQuaMs);
+      if (!usNormInt) continue;
+      const ov = intervalsOverlap(
+        xrayNormInt.start,
+        xrayNormInt.end,
+        usNormInt.start,
+        usNormInt.end
+      );
+      if (ov.overlaps) {
+        overlaps.push({
+          ultrasoundRecordId: `us-${us.rowIndex}`,
+          ultrasoundService: us.tenDvkt || 'Siêu âm',
+          ultrasoundStartMs: usNormInt.start,
+          ultrasoundEndMs: usNormInt.end,
+          ultrasoundStartText: formatDateTimeVN(usNormInt.start),
+          ultrasoundEndText: formatDateTimeVN(usNormInt.end),
+          overlapMinutes: ov.overlapMinutes,
+        });
+      }
+    }
+    r.ultrasoundOverlaps = overlaps;
+  }
+
+  const findMatchingPeers = (
+    r: ReconciledXRayRecord,
+    peerSignals: ErrorSignalKey[]
+  ): ReconciledXRayRecord[] => {
+    const needStart = peerSignals.includes('same_start_time');
+    const needEnd = peerSignals.includes('same_end_time');
+    const needOverlap = peerSignals.includes('xray_interval_overlap');
+    const needMachine = peerSignals.includes('same_machine');
+    const needPatient = peerSignals.includes('same_patient_xray');
+
+    if (needStart && r.startMs === null) return [];
+    if (needEnd && r.endMs === null) return [];
+    if (needMachine && !r.mayNorm) return [];
+    if (needPatient && !r.maKcbNorm) return [];
+    const rInt = normIntervalById.get(r.id);
+    if (needOverlap && !rInt) return [];
+
+    // Pick narrowest indexed candidate set
+    let candidates: ReconciledXRayRecord[];
+    if (needStart) {
+      candidates = byStartTime.get(r.startMs!) || [];
+    } else if (needEnd) {
+      candidates = byEndTime.get(r.endMs!) || [];
+    } else if (needPatient) {
+      candidates = byPatientCode.get(r.maKcbNorm) || [];
+    } else if (needMachine) {
+      candidates = byMachine.get(r.mayNorm) || [];
+    } else if (needOverlap && rInt) {
+      // Sorted interval sweep: only inspect entries whose start <= rInt.end
+      candidates = [];
+      for (const entry of sortedIntervals) {
+        if (entry.start > rInt.end) break;
+        if (entry.end >= rInt.start && entry.record.id !== r.id) {
+          candidates.push(entry.record);
+        }
+      }
+    } else {
+      candidates = [];
+    }
+
+    const matched: ReconciledXRayRecord[] = [];
+    for (const o of candidates) {
+      if (o.id === r.id) continue;
+      if (needStart && (o.startMs === null || o.startMs !== r.startMs)) continue;
+      if (needEnd && (o.endMs === null || o.endMs !== r.endMs)) continue;
+      if (needMachine && (!o.mayNorm || o.mayNorm !== r.mayNorm)) continue;
+      if (needPatient && (!o.maKcbNorm || o.maKcbNorm !== r.maKcbNorm)) continue;
+      if (needOverlap) {
+        const oInt = normIntervalById.get(o.id);
+        if (!oInt || !rInt) continue;
+        if (!intervalsOverlap(rInt.start, rInt.end, oInt.start, oInt.end).overlaps) {
+          continue;
+        }
+      }
+      matched.push(o);
+    }
+    return matched;
+  };
+
+  const evaluateRuleForRecord = (
+    r: ReconciledXRayRecord,
+    rule: CustomErrorRule
+  ): Omit<ReconciliationError, 'id'> | null => {
+    const signals = rule.signals;
+
+    // 1. Record-level duration / match status signals (AND)
+    let diffMs: number | null = null;
+    let diffMin: number | null = null;
+    if (r.startMs !== null && r.endMs !== null) {
+      diffMs = r.endMs - r.startMs;
+      diffMin = diffMs / 60_000;
+    }
+
+    if (signals.includes('duration_under_min')) {
+      if (diffMs === null || diffMs >= minDurationMs) return null;
+    }
+    if (signals.includes('duration_over_max')) {
+      if (diffMs === null || diffMs <= maxDurationMs) return null;
+    }
+    if (signals.includes('missing_book_match')) {
+      if (r.matchStatus !== 'unmatched') return null;
+    }
+
+    // 2. Ultrasound overlap signal
+    const hasUsSignal = signals.includes('ultrasound_overlap');
+    if (hasUsSignal && r.ultrasoundOverlaps.length === 0) {
+      return null;
+    }
+
+    // 3. Peer X-ray signals (must match at least one peer record satisfying ALL peer signals simultaneously)
+    const peerSignals = signals.filter((s) => PEER_XRAY_SIGNAL_KEYS.has(s));
+    const matchedPeers =
+      peerSignals.length > 0 ? findMatchingPeers(r, peerSignals) : [];
+    if (peerSignals.length > 0 && matchedPeers.length === 0) {
+      return null;
+    }
+
+    // All selected signals matched -> build clear diagnostic message & error object
+    const reasonParts: string[] = [];
+    let relatedSummary = 'Bản ghi đơn lẻ';
+    let relatedRecordIds: string[] = [];
+
+    if (signals.includes('duration_under_min') && diffMs !== null && diffMin !== null) {
+      if (diffMs < 0) {
+        reasonParts.push(
+          `Ngày kết quả (${formatDateTimeVN(r.endMs!)}) sớm hơn Ngày thực hiện YL (${formatDateTimeVN(r.startMs!)}), thời lượng âm (${formatDurationMinutes(diffMin)})`
+        );
+      } else {
+        reasonParts.push(
+          `Thời gian thực hiện là ${formatDurationMinutes(diffMin)} (< ${config.minDurationMinutes} phút)`
+        );
+      }
+      relatedSummary = `Thời lượng ${formatDurationMinutes(diffMin)}`;
+    }
+
+    if (signals.includes('duration_over_max') && diffMin !== null) {
+      reasonParts.push(
+        `Thời gian thực hiện là ${formatDurationMinutes(diffMin)} (> ${config.maxDurationMinutes} phút)`
+      );
+      relatedSummary = `Thời lượng ${formatDurationMinutes(diffMin)}`;
+    }
+
+    if (signals.includes('missing_book_match')) {
+      reasonParts.push('Không tìm thấy bản ghi khớp trong Sổ X-quang');
+      relatedSummary = 'Chưa khớp Sổ X-quang';
+    }
+
+    if (peerSignals.length > 0 && matchedPeers.length > 0) {
+      const includeMachineInPeer = !peerSignals.includes('same_machine');
+      const peerLabels = matchedPeers
+        .slice(0, 4)
+        .map((o) =>
+          includeMachineInPeer
+            ? `${o.hoTen} (${o.maKcb} · ${o.mayThucHien})`
+            : `${o.hoTen} (${o.maKcb})`
+        );
+      const moreCount = matchedPeers.length - peerLabels.length;
+      const peerListText =
+        peerLabels.join(', ') + (moreCount > 0 ? ` và +${moreCount} ca khác` : '');
+
+      const condDesc: string[] = [];
+      if (peerSignals.includes('same_machine')) {
+        condDesc.push(`cùng máy ${r.mayThucHien}`);
+      }
+      if (peerSignals.includes('same_patient_xray')) {
+        condDesc.push(`cùng bệnh nhân ${r.maKcb}`);
+      }
+      if (peerSignals.includes('same_start_time')) {
+        condDesc.push(`trùng giờ bắt đầu ${formatDateTimeVN(r.startMs!)}`);
+      }
+      if (peerSignals.includes('same_end_time')) {
+        condDesc.push(`trùng giờ kết thúc ${formatDateTimeVN(r.endMs!)}`);
+      }
+      if (peerSignals.includes('xray_interval_overlap')) {
+        condDesc.push(
+          `giao khoảng thời gian (${formatDateTimeVN(r.startMs!)} – ${formatDateTimeVN(r.endMs!)})`
+        );
+      }
+
+      reasonParts.push(`${condDesc.join(', ')} với: ${peerListText}`);
+      relatedSummary = peerListText;
+      relatedRecordIds = matchedPeers.map((o) => o.id);
+    }
+
+    if (hasUsSignal && r.ultrasoundOverlaps.length > 0) {
+      const summaryUs = r.ultrasoundOverlaps
+        .map(
+          (u) =>
+            `${u.ultrasoundService} (${u.ultrasoundStartText} – ${u.ultrasoundEndText}, giao ${u.overlapMinutes}p)`
+        )
+        .join('; ');
+      reasonParts.push(
+        `Cùng bệnh nhân Mã KCB ${r.maKcb} có thời gian X-quang giao với Siêu âm: ${summaryUs}`
+      );
+      if (peerSignals.length === 0) {
+        relatedSummary = r.ultrasoundOverlaps.map((u) => u.ultrasoundService).join(', ');
+        relatedRecordIds = r.ultrasoundOverlaps.map((u) => u.ultrasoundRecordId);
+      }
+    }
+
+    const effectiveSeverity =
+      rule.code === 'ERR_1' && diffMs !== null && diffMs < 0
+        ? 'critical'
+        : rule.code === 'ERR_3' &&
+          matchedPeers.some((o) => o.mayNorm && o.mayNorm === r.mayNorm)
+        ? 'critical'
+        : rule.severity;
+
+    return {
+      code: rule.code,
+      codeLabel: rule.codeLabel,
+      title: rule.title,
+      severity: effectiveSeverity,
+      recordId: r.id,
+      stt: r.stt,
+      patientName: r.hoTen,
+      maKcb: r.maKcb,
+      tenDvkt: r.tenDvkt,
+      machine: r.mayThucHien,
+      startMs: r.startMs,
+      endMs: r.endMs,
+      startText: r.startMs !== null ? formatDateTimeVN(r.startMs) : r.ngayThucHienYlText || '—',
+      endText: r.endMs !== null ? formatDateTimeVN(r.endMs) : r.ngayKetQuaText || '—',
+      durationMinutes: diffMin !== null ? Math.round(diffMin * 10) / 10 : r.durationMinutes,
+      relatedSummary,
+      relatedRecordIds,
+      reason: reasonParts.join(' · '),
     };
-    rec.errors.push(fullErr);
-    allErrors.push(fullErr);
   };
 
   for (const r of records) {
-    // ===== Lỗi 1: Duration < 3 phút =====
-    if (r.startMs !== null && r.endMs !== null) {
-      const diffMs = r.endMs - r.startMs;
-      const diffMin = diffMs / 60_000;
-      if (diffMs < 3 * 60_000) {
-        const isNegative = diffMs < 0;
-        pushError(r, {
-          code: 'ERR_1',
-          codeLabel: 'Lỗi 1',
-          title: 'Thời gian thực hiện dưới 3 phút',
-          severity: isNegative ? 'critical' : 'high',
-          recordId: r.id,
-          stt: r.stt,
-          patientName: r.hoTen,
-          maKcb: r.maKcb,
-          tenDvkt: r.tenDvkt,
-          machine: r.mayThucHien,
-          startMs: r.startMs,
-          endMs: r.endMs,
-          startText: formatDateTimeVN(r.startMs),
-          endText: formatDateTimeVN(r.endMs),
-          durationMinutes: Math.round(diffMin * 10) / 10,
-          relatedSummary: 'Thời lượng ca chụp đơn lẻ',
-          relatedRecordIds: [],
-          reason: isNegative
-            ? `Ngày kết quả (${formatDateTimeVN(r.endMs)}) sớm hơn Ngày thực hiện YL (${formatDateTimeVN(r.startMs)}), thời lượng âm (${formatDurationMinutes(diffMin)})`
-            : `Thời gian thực hiện là ${formatDurationMinutes(diffMin)} (< 3 phút theo quy định kỹ thuật)`,
-        });
-      }
-    }
-
-    // ===== Lỗi 2: Trùng thời gian bắt đầu và cùng máy thực hiện =====
-    if (r.startMs !== null && r.mayNorm) {
-      const group = byMachineStart.get(`${r.mayNorm}::${r.startMs}`) || [];
-      const others = group.filter((o) => o.id !== r.id);
-      if (others.length > 0) {
-        const relatedNames = others
-          .map((o) => `${o.hoTen} (${o.maKcb})`)
-          .join(', ');
-        pushError(r, {
-          code: 'ERR_2',
-          codeLabel: 'Lỗi 2',
-          title: 'Trùng thời gian bắt đầu cùng máy',
-          severity: 'critical',
-          recordId: r.id,
-          stt: r.stt,
-          patientName: r.hoTen,
-          maKcb: r.maKcb,
-          tenDvkt: r.tenDvkt,
-          machine: r.mayThucHien,
-          startMs: r.startMs,
-          endMs: r.endMs,
-          startText: formatDateTimeVN(r.startMs),
-          endText: formatDateTimeVN(r.endMs),
-          durationMinutes: r.durationMinutes,
-          relatedSummary: relatedNames,
-          relatedRecordIds: others.map((o) => o.id),
-          reason: `Cùng máy ${r.mayThucHien} và cùng thời điểm bắt đầu ${formatDateTimeVN(r.startMs)} với: ${relatedNames}`,
-        });
-      }
-    }
-
-    // ===== Lỗi 3: Trùng thời gian kết thúc =====
-    if (r.endMs !== null) {
-      const group = byEndTime.get(r.endMs) || [];
-      const others = group.filter((o) => o.id !== r.id);
-      if (others.length > 0) {
-        const sameMachineOthers = others.filter((o) => o.mayNorm && o.mayNorm === r.mayNorm);
-        const relatedNames = others
-          .map((o) => `${o.hoTen} (${o.maKcb} · ${o.mayThucHien})`)
-          .join(', ');
-        pushError(r, {
-          code: 'ERR_3',
-          codeLabel: 'Lỗi 3',
-          title: 'Trùng thời gian kết thúc',
-          severity: sameMachineOthers.length > 0 ? 'critical' : 'high',
-          recordId: r.id,
-          stt: r.stt,
-          patientName: r.hoTen,
-          maKcb: r.maKcb,
-          tenDvkt: r.tenDvkt,
-          machine: r.mayThucHien,
-          startMs: r.startMs,
-          endMs: r.endMs,
-          startText: formatDateTimeVN(r.startMs),
-          endText: formatDateTimeVN(r.endMs),
-          durationMinutes: r.durationMinutes,
-          relatedSummary: relatedNames,
-          relatedRecordIds: others.map((o) => o.id),
-          reason: `Trùng thời gian kết thúc ${formatDateTimeVN(r.endMs)} với ${others.length} bản ghi (${relatedNames})`,
-        });
-      }
-    }
-
-    // Hai ca chụp lồng giờ nhau nhưng khác giờ bắt đầu trên cùng máy và khác giờ kết thúc không bị tính là lỗi
-
-    // ===== Lỗi 5: Giao với thời gian siêu âm cùng Mã KCB =====
-    const xrayNormInt = normalizeInterval(r.startMs, r.endMs);
-    if (xrayNormInt && r.maKcbNorm) {
-      const patientUs = usByPatient.get(r.maKcbNorm) || [];
-      const overlaps: UltrasoundOverlapDetail[] = [];
-
-      for (const us of patientUs) {
-        const usNormInt = normalizeInterval(us.ngayThucHienYlMs, us.ngayKetQuaMs);
-        if (!usNormInt) continue;
-        const ov = intervalsOverlap(
-          xrayNormInt.start,
-          xrayNormInt.end,
-          usNormInt.start,
-          usNormInt.end
-        );
-        if (ov.overlaps) {
-          overlaps.push({
-            ultrasoundRecordId: `us-${us.rowIndex}`,
-            ultrasoundService: us.tenDvkt || 'Siêu âm',
-            ultrasoundStartMs: usNormInt.start,
-            ultrasoundEndMs: usNormInt.end,
-            ultrasoundStartText: formatDateTimeVN(usNormInt.start),
-            ultrasoundEndText: formatDateTimeVN(usNormInt.end),
-            overlapMinutes: ov.overlapMinutes,
-          });
-        }
-      }
-
-      if (overlaps.length > 0) {
-        r.ultrasoundOverlaps = overlaps;
-        const summaryUs = overlaps
-          .map(
-            (u) =>
-              `${u.ultrasoundService} (${u.ultrasoundStartText} – ${u.ultrasoundEndText}, giao ${u.overlapMinutes}p)`
-          )
-          .join('; ');
-        pushError(r, {
-          code: 'ERR_5',
-          codeLabel: 'Lỗi 5',
-          title: 'Giao thời gian với dịch vụ Siêu âm',
-          severity: 'critical',
-          recordId: r.id,
-          stt: r.stt,
-          patientName: r.hoTen,
-          maKcb: r.maKcb,
-          tenDvkt: r.tenDvkt,
-          machine: r.mayThucHien,
-          startMs: r.startMs,
-          endMs: r.endMs,
-          startText: formatDateTimeVN(r.startMs),
-          endText: formatDateTimeVN(r.endMs),
-          durationMinutes: r.durationMinutes,
-          relatedSummary: overlaps.map((u) => u.ultrasoundService).join(', '),
-          relatedRecordIds: overlaps.map((u) => u.ultrasoundRecordId),
-          reason: `Cùng bệnh nhân Mã KCB ${r.maKcb} có thời gian X-quang giao với Siêu âm: ${summaryUs}`,
-        });
+    for (const rule of activeRules) {
+      const err = evaluateRuleForRecord(r, rule);
+      if (err) {
+        const fullErr: ReconciliationError = {
+          ...err,
+          id: `${err.code}-${r.id}-${r.errors.length + 1}`,
+        };
+        r.errors.push(fullErr);
+        allErrors.push(fullErr);
       }
     }
   }
 
-  // Sort errors cleanly by STT then error code
-  const codeRank: Record<ErrorCode, number> = {
-    ERR_1: 1,
-    ERR_2: 2,
-    ERR_3: 3,
-    ERR_4: 4,
-    ERR_5: 5,
-  };
-  allErrors.sort((a, b) => a.stt - b.stt || codeRank[a.code] - codeRank[b.code]);
+  const ruleOrder = new Map<string, number>();
+  activeRules.forEach((rule, idx) => ruleOrder.set(rule.code, idx));
+
+  allErrors.sort(
+    (a, b) =>
+      a.stt - b.stt ||
+      (ruleOrder.get(a.code) ?? 999) - (ruleOrder.get(b.code) ?? 999)
+  );
 
   return allErrors;
 }
